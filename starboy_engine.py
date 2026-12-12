@@ -32,11 +32,11 @@ GEMINI_MODELS = [
 ]
 
 PREFERRED_GROQ_MODELS = [
+    "llama-3.3-70b-versatile",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
     "openai/gpt-oss-120b",
     "openai/gpt-oss-20b",
-    "qwen/qwen3.6-27b",
     "qwen/qwen3-32b",
-    "meta-llama/llama-4-scout-17b-16e-instruct",
     "moonshotai/kimi-k2-instruct",
 ]
 
@@ -120,7 +120,7 @@ def save_history(seen_links: set) -> None:
 
 
 # ==============================================================================
-# RSS FETCHING
+# RSS FETCHING (COMPACT PAYLOAD TO STAY WELL UNDER FREE-TIER TOKEN LIMITS)
 # ==============================================================================
 def fetch_category_candidates(seen_links: set) -> dict:
     collected = {}
@@ -130,21 +130,22 @@ def fetch_category_candidates(seen_links: set) -> dict:
         for url in urls:
             try:
                 feed = feedparser.parse(url)
-                for entry in feed.entries[:10]:
+                for entry in feed.entries[:8]:
                     link = getattr(entry, "link", "").strip()
                     title = getattr(entry, "title", "").strip()
-                    summary = re.sub(r"<[^>]+>", "", getattr(entry, "summary", "")).strip()
+                    raw_summary = re.sub(r"<[^>]+>", " ", getattr(entry, "summary", ""))
+                    clean_summary = re.sub(r"\s+", " ", raw_summary).strip()
                     if link and title and link not in seen_links:
                         items.append({
-                            "title": title,
-                            "summary": summary[:320],
+                            "title": title[:160],
+                            "summary": clean_summary[:120],
                             "link": link,
                         })
-                    if len(items) >= 5:
+                    if len(items) >= 3:
                         break
             except Exception as e:
                 print(f"⚠️ RSS error ({url}): {e}")
-            if len(items) >= 5:
+            if len(items) >= 3:
                 break
         if items:
             collected[category] = items
@@ -152,48 +153,34 @@ def fetch_category_candidates(seen_links: set) -> dict:
 
 
 # ==============================================================================
-# AI EDITORIAL GENERATION (GEMINI + ACTIVE GROQ FREE-TIER CHAT MODELS)
+# AI EDITORIAL GENERATION (GEMINI + COMPACT GROQ FREE-TIER CHAT MODELS)
 # ==============================================================================
 def build_editorial_prompt(candidates_by_cat: dict) -> str:
-    return f"""
-You are the Head Editor for @_.star._.boy.___, a fast-moving Tamil Nadu & global youth news/culture Instagram channel.
-Pick the SINGLE strongest, freshest story from each category below and return ONLY valid JSON in the exact object format shown below.
+    return f"""You are Head Editor for @_.star._.boy.___ (Tamil Nadu & global youth news/culture Instagram).
+Pick the SINGLE best story per category and return ONLY valid JSON: {{"drafts": [...]}}.
 
-EDITORIAL PRIORITIES:
-- For TN_POLITICS: Prioritize major Tamil Nadu political clashes, TVK (Vijay) vs DMK (MK Stalin / Udhayanidhi), ADMK, NTK, BJP speeches, rallies, or trending political debates.
-- For TAMIL_NADU: Prioritize impactful Chennai / Tamil Nadu state news, weather, civic updates, or trending TN happenings.
-- For CINEMA: Prioritize Kollywood & South Cinema updates—first looks, teasers, trailers, box office milestones, and trending social media moments (e.g., Yuvan Shankar Raja, Anirudh, Vijay, Ajith, Rajinikanth, Suriya).
-- For SPORTS: Prioritize Team India cricket, IPL/CSK updates, and major global sports news.
-- For INDIA_WORLD: Prioritize major Indian national headlines and global breaking news.
-- For GOOD_NEWS: Prioritize inspiring science, space, or uplifting stories.
+PRIORITIES:
+- TN_POLITICS: TVK (Vijay) vs DMK (Stalin/Udhayanidhi), ADMK, NTK, BJP clashes, speeches, alliances.
+- TAMIL_NADU: Chennai/TN state updates, civic/weather/trending incidents.
+- CINEMA: Kollywood & South cinema first looks, trailers, box office, Yuvan/Anirudh/Vijay/Ajith/Rajini/Suriya buzz.
+- SPORTS: Team India cricket, IPL/CSK, major sports.
+- INDIA_WORLD: Top national & global breaking headlines.
+- GOOD_NEWS: Uplifting science, space, or positive stories.
 
-STRICT RULES:
-1. Never use the word "VIRAL" in any ribbon_tag.
-2. Verified vs. Unverified Rule:
-   - Confirmed factual news -> use clean tags: "TN POLITICS", "TAMIL NADU", "CINEMA UPDATE", "SPORTS UPDATE", "BREAKING NEWS", or "GOOD NEWS".
-   - Rumors, insider chatter, unconfirmed reports, or social media speculation -> use BUZZ tags: "TN POLITICAL BUZZ", "CINEMA BUZZ", "SPORTS BUZZ", "WORLD BUZZ", or "TRENDING BUZZ" and attribute cautiously ("Reports suggest...", "Buzz indicates...").
-3. "headline": Punchy uppercase 6-11 words, crisp magazine style.
-4. "subject_name": Exact Wikipedia/Wikimedia-searchable name of the main person, team, or place in the story (e.g., "Vijay (actor)", "M. K. Stalin", "Yuvan Shankar Raja", "Shubman Gill", "Vandalur").
-5. "caption": 3-4 engaging sentences + a punchy CTA question at the end + 5 relevant hashtags including #StarBoyNews.
-6. Keep exact "source_link" and "category" from the chosen candidate.
+RULES:
+1. Never use "VIRAL" in ribbon_tag.
+2. Confirmed facts -> "TN POLITICS", "TAMIL NADU", "CINEMA UPDATE", "SPORTS UPDATE", "BREAKING NEWS", or "GOOD NEWS".
+   Rumors/unconfirmed chatter -> "TN POLITICAL BUZZ", "CINEMA BUZZ", "SPORTS BUZZ", "WORLD BUZZ", or "TRENDING BUZZ" with cautious wording ("Reports suggest...").
+3. "headline": Uppercase 6-11 words.
+4. "subject_name": Exact Wikipedia-searchable name of main person/team/place (e.g., "Vijay (actor)", "M. K. Stalin", "Yuvan Shankar Raja", "Shubman Gill").
+5. "caption": 3 concise sentences + 1 CTA question + 5 hashtags including #StarBoyNews.
+6. Preserve exact "category" and "source_link".
 
-INPUT CANDIDATES:
-{json.dumps(candidates_by_cat, ensure_ascii=False, indent=2)}
+CANDIDATES:
+{json.dumps(candidates_by_cat, ensure_ascii=False)}
 
-OUTPUT JSON FORMAT:
-{{
-  "drafts": [
-    {{
-      "category": "TN_POLITICS",
-      "ribbon_tag": "TN POLITICS",
-      "headline": "UPPERCASE HEADLINE HERE",
-      "subject_name": "Exact person or place name",
-      "caption": "Engaging Instagram caption with CTA and #hashtags",
-      "source_link": "https://..."
-    }}
-  ]
-}}
-"""
+JSON SCHEMA:
+{{"drafts": [{{"category": "TN_POLITICS", "ribbon_tag": "TN POLITICS", "headline": "UPPERCASE HEADLINE", "subject_name": "Exact Name", "caption": "Caption + CTA + #hashtags", "source_link": "https://..."}}]}}"""
 
 
 def parse_drafts_json(raw_text: str) -> list:
@@ -211,7 +198,10 @@ def parse_drafts_json(raw_text: str) -> list:
 
 
 def get_available_groq_models() -> list:
-    skip_keywords = ["whisper", "guard", "tts", "embed", "vision", "orpheus", "safeguard", "arabic"]
+    skip_keywords = [
+        "whisper", "guard", "tts", "embed", "vision",
+        "orpheus", "safeguard", "arabic", "allam", "compound",
+    ]
     try:
         resp = requests.get(
             "https://api.groq.com/openai/v1/models",
@@ -239,7 +229,7 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
         return [], "No fresh RSS articles found outside history.json."
 
     prompt = build_editorial_prompt(candidates_by_cat)
-    last_error = "No valid API key configured (add GROQ_API_KEY or GEMINI_API_KEY)."
+    errors = []
 
     if GEMINI_API_KEY:
         try:
@@ -263,10 +253,11 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
                     if drafts:
                         return drafts, ""
                 except Exception as e:
-                    last_error = str(e)
-                    print(f"⚠️ {model_name} unavailable ({e}), trying next model...")
+                    err = f"{model_name}: {str(e)[:120]}"
+                    errors.append(err)
+                    print(f"⚠️ {err}")
         except Exception as e:
-            last_error = str(e)
+            errors.append(str(e)[:120])
 
     if GROQ_API_KEY:
         groq_models = get_available_groq_models()
@@ -282,11 +273,12 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
                     json={
                         "model": groq_model,
                         "temperature": 0.4,
+                        "max_tokens": 1800,
                         "response_format": {"type": "json_object"},
                         "messages": [
                             {
                                 "role": "system",
-                                "content": "You are a JSON API. Return ONLY a valid JSON object containing a 'drafts' array.",
+                                "content": "Return ONLY valid JSON with key 'drafts'.",
                             },
                             {"role": "user", "content": prompt},
                         ],
@@ -298,15 +290,18 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
                     drafts = parse_drafts_json(content)
                     if drafts:
                         return drafts, ""
-                    last_error = f"Groq ({groq_model}) returned empty drafts list."
+                    err = f"{groq_model}: empty drafts"
                 else:
-                    last_error = f"Groq ({groq_model}) {resp.status_code}: {resp.text[:250]}"
-                    print(f"⚠️ {last_error}")
+                    err = f"{groq_model} ({resp.status_code}): {resp.text[:160]}"
+                errors.append(err)
+                print(f"⚠️ {err}")
             except Exception as e:
-                last_error = f"Groq ({groq_model}) exception: {e}"
-                print(f"⚠️ {last_error}")
+                err = f"{groq_model}: {str(e)[:120]}"
+                errors.append(err)
+                print(f"⚠️ {err}")
 
-    return [], last_error
+    summary_err = " | ".join(errors[:2]) if errors else "No valid API key configured."
+    return [], summary_err
 
 
 # ==============================================================================
@@ -597,7 +592,7 @@ def main():
     print(f"🚀 Sent {sent_count} category drafts to Telegram!")
 
     if sent_count == 0:
-        short_err = (error_reason or "Unknown reason")[:300]
+        short_err = (error_reason or "Unknown reason")[:350]
         notify_telegram_text(
             f"⚠️ STAR BOY run finished with 0 drafts sent.\nReason: {short_err}"
         )
