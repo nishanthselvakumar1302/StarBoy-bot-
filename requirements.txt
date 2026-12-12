@@ -1,1 +1,4 @@
-404: Not Found
+google-genai
+feedparser
+requests
+pillow
