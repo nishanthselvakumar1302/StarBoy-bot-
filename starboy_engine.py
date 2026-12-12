@@ -17,6 +17,7 @@ from google.genai import types
 # CONFIGURATION & SECRETS
 # ==============================================================================
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
@@ -25,10 +26,14 @@ PENDING_FILE = "pending_batch.json"
 OUTPUT_DIR = "output_cards"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-CANDIDATE_MODELS = [
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
+GEMINI_MODELS = [
+    "gemini-4-hydrogen",
+    "gemini-3.5-flash-lite",
+]
+
+GROQ_MODELS = [
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
 ]
 
 RSS_FEEDS = {
@@ -129,28 +134,12 @@ def fetch_category_candidates(seen_links: set) -> dict:
 
 
 # ==============================================================================
-# GEMINI BATCH EDITORIAL GENERATION (SUPPORTS BOTH AQ. AND AIza KEYS)
+# AI EDITORIAL GENERATION (GEMINI + GROQ FREE FALLBACK)
 # ==============================================================================
-def build_gemini_client() -> genai.Client:
-    if not GEMINI_API_KEY:
-        raise ValueError("GEMINI_API_KEY is empty. Add it to GitHub Repository Secrets.")
-    if GEMINI_API_KEY.startswith("AQ."):
-        return genai.Client(vertexai=True, api_key=GEMINI_API_KEY)
-    return genai.Client(api_key=GEMINI_API_KEY)
-
-
-def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
-    if not candidates_by_cat:
-        return [], "No fresh RSS articles found outside history.json."
-
-    try:
-        client = build_gemini_client()
-    except Exception as e:
-        return [], str(e)
-
-    prompt = f"""
+def build_editorial_prompt(candidates_by_cat: dict) -> str:
+    return f"""
 You are the Head Editor for the Instagram news & culture page @_.star._.boy.___.
-Pick the SINGLE strongest, freshest story from each category below and return ONLY a valid JSON array (no markdown fences).
+Pick the SINGLE strongest, freshest story from each category below and return ONLY a valid JSON array (no markdown fences, no extra wrapper object).
 
 RULES:
 1. Never use the word "VIRAL" in any ribbon_tag.
@@ -158,14 +147,14 @@ RULES:
    - If the story is officially confirmed/factual, use clean tags: "TAMIL NADU", "CINEMA UPDATE", "BREAKING NEWS", "SPORTS UPDATE", or "GOOD NEWS".
    - If the story is a rumor, speculation, insider buzz, or unconfirmed report, use BUZZ tags: "TN POLITICAL BUZZ", "CINEMA BUZZ", "SPORTS BUZZ", "WORLD BUZZ", or "TRENDING BUZZ" and attribute cautiously ("Reports suggest...", "Buzz indicates...").
 3. "headline": Punchy uppercase 6-11 words, crisp magazine style.
-4. "image_search_query": Specific person/event name + keywords to find an accurate real photo (e.g., "Rajinikanth Chennai 2026" or "Rohit Sharma ODI cricket").
+4. "image_search_query": Specific person/event name + keywords to find an accurate real photo (e.g., "Rajinikanth Chennai 2026" or "Shubman Gill ODI cricket").
 5. "caption": 3-4 engaging sentences + a tone-matched CTA question at the end + 5 relevant hashtags including #StarBoyNews.
 6. Keep exact "source_link" and "category" from the chosen candidate.
 
 INPUT CANDIDATES:
 {json.dumps(candidates_by_cat, ensure_ascii=False, indent=2)}
 
-OUTPUT JSON FORMAT (list of objects):
+OUTPUT JSON FORMAT (list of 5 objects):
 [
   {{
     "category": "TAMIL_NADU",
@@ -178,26 +167,89 @@ OUTPUT JSON FORMAT (list of objects):
 ]
 """
 
-    last_error = "Unknown Gemini error"
-    for model_name in CANDIDATE_MODELS:
+
+def parse_drafts_json(raw_text: str) -> list:
+    cleaned = re.sub(r"^```json\s*|\s*```$", "", raw_text.strip(), flags=re.IGNORECASE)
+    parsed = json.loads(cleaned)
+    if isinstance(parsed, list):
+        return parsed
+    if isinstance(parsed, dict):
+        for val in parsed.values():
+            if isinstance(val, list):
+                return val
+    return []
+
+
+def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
+    if not candidates_by_cat:
+        return [], "No fresh RSS articles found outside history.json."
+
+    prompt = build_editorial_prompt(candidates_by_cat)
+    last_error = "No valid API key configured (add GROQ_API_KEY or GEMINI_API_KEY)."
+
+    # 1. Try Gemini if configured
+    if GEMINI_API_KEY:
         try:
-            print(f"🤖 Drafting all categories with {model_name}...")
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    temperature=0.4,
-                    response_mime_type="application/json",
-                ),
+            client = (
+                genai.Client(vertexai=True, api_key=GEMINI_API_KEY)
+                if GEMINI_API_KEY.startswith("AQ.")
+                else genai.Client(api_key=GEMINI_API_KEY)
             )
-            raw_text = (response.text or "").strip()
-            raw_text = re.sub(r"^```json\s*|\s*```$", "", raw_text, flags=re.IGNORECASE)
-            drafts = json.loads(raw_text)
-            if isinstance(drafts, list) and drafts:
-                return drafts, ""
+            for model_name in GEMINI_MODELS:
+                try:
+                    print(f"🤖 Drafting all categories with {model_name}...")
+                    response = client.models.generate_content(
+                        model=model_name,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(
+                            temperature=0.4,
+                            response_mime_type="application/json",
+                        ),
+                    )
+                    drafts = parse_drafts_json(response.text or "")
+                    if drafts:
+                        return drafts, ""
+                except Exception as e:
+                    last_error = str(e)
+                    print(f"⚠️ {model_name} unavailable ({e}), trying next model...")
         except Exception as e:
             last_error = str(e)
-            print(f"⚠️ {model_name} unavailable ({e}), switching to backup model...")
+
+    # 2. Automatic Free-Tier Groq Fallback
+    if GROQ_API_KEY:
+        for groq_model in GROQ_MODELS:
+            try:
+                print(f"⚡ Drafting all categories with Groq ({groq_model})...")
+                resp = requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {GROQ_API_KEY}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": groq_model,
+                        "temperature": 0.4,
+                        "messages": [
+                            {
+                                "role": "system",
+                                "content": "Return ONLY a valid JSON array of news draft objects.",
+                            },
+                            {"role": "user", "content": prompt},
+                        ],
+                    },
+                    timeout=35,
+                )
+                if resp.status_code == 200:
+                    content = resp.json()["choices"][0]["message"]["content"]
+                    drafts = parse_drafts_json(content)
+                    if drafts:
+                        return drafts, ""
+                else:
+                    last_error = f"Groq {resp.status_code}: {resp.text[:250]}"
+                    print(f"⚠️ {groq_model} error: {last_error}")
+            except Exception as e:
+                last_error = str(e)
+                print(f"⚠️ {groq_model} failed: {e}")
 
     return [], last_error
 
