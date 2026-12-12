@@ -2,6 +2,10 @@ name: STAR BOY Daily News Engine
 
 on:
   schedule:
+    # TEST SLOT 1: 19:45 UTC = 1:15 AM IST
+    - cron: '45 19 * * *'
+    # TEST SLOT 2 (Backup): 20:00 UTC = 1:30 AM IST
+    - cron: '0 20 * * *'
     # 02:30 UTC = 8:00 AM IST
     - cron: '30 2 * * *'
     # 05:30 UTC = 11:00 AM IST
