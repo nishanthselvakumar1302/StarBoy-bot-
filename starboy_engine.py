@@ -6,421 +6,462 @@ import textwrap
 from io import BytesIO
 from datetime import datetime
 from urllib.parse import quote_plus
-import requests
-import feedparser
-from google import genai
-from PIL import Image, ImageDraw, ImageFont, ImageEnhance
 
-# 1. CONFIGURATION (Use environment variables or paste your keys)
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "PASTE_YOUR_GEMINI_API_KEY")
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "PASTE_YOUR_TELEGRAM_BOT_TOKEN")
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "PASTE_YOUR_TELEGRAM_CHAT_ID")
+import feedparser
+import requests
+from PIL import Image, ImageDraw, ImageFont, ImageEnhance
+from google import genai
+from google.genai import types
+
+# ==============================================================================
+# CONFIGURATION & SECRETS
+# ==============================================================================
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
 HISTORY_FILE = "history.json"
-QUEUE_FILE = "pending_batch.json"
+PENDING_FILE = "pending_batch.json"
+OUTPUT_DIR = "output_cards"
+os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-# 2. MULTI-CATEGORY RSS SOURCES
-CATEGORY_FEEDS = {
-    "TAMIL_NADU": {
-        "theme": "POLITICS",
-        "confirmed_tag": "TAMIL NADU",
-        "buzz_tag": "TN POLITICAL BUZZ",
-        "urls": [
-            "https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss",
-            "https://news.google.com/rss/search?q=Tamil+Nadu+OR+Chennai+News+OR+TN+Viral+Video&hl=en-IN&gl=IN&ceid=IN:en",
-        ],
-    },
-    "CINEMA": {
-        "theme": "CINEMA",
-        "confirmed_tag": "CINEMA UPDATE",
-        "buzz_tag": "CINEMA BUZZ",
-        "urls": [
-            "https://news.google.com/rss/search?q=Tamil+Cinema+OR+Kollywood+OR+Box+Office+OR+OTT+Release&hl=en-IN&gl=IN&ceid=IN:en",
-            "https://news.google.com/rss/search?q=Hollywood+OR+Bollywood+OR+Anime+Movie+Trailer&hl=en-IN&gl=IN&ceid=IN:en",
-        ],
-    },
-    "WORLD_BREAKING": {
-        "theme": "BREAKING",
-        "confirmed_tag": "BREAKING NEWS",
-        "buzz_tag": "WORLD BUZZ",
-        "urls": [
-            "https://feeds.bbci.co.uk/news/world/rss.xml",
-            "https://www.thehindu.com/news/national/feeder/default.rss",
-        ],
-    },
-    "SPORTS": {
-        "theme": "VIRAL",
-        "confirmed_tag": "SPORTS UPDATE",
-        "buzz_tag": "SPORTS BUZZ",
-        "urls": [
-            "https://news.google.com/rss/search?q=Indian+Cricket+OR+IPL+OR+CSK+OR+FIFA&hl=en-IN&gl=IN&ceid=IN:en",
-        ],
-    },
-    "GOOD_NEWS": {
-        "theme": "WHOLESOME",
-        "confirmed_tag": "GOOD NEWS",
-        "buzz_tag": "TRENDING BUZZ",
-        "urls": [
-            "https://www.goodnewsnetwork.org/feed/",
-            "https://news.google.com/rss/search?q=Heartwarming+Story+India+OR+Inspiring+Video+India&hl=en-IN&gl=IN&ceid=IN:en",
-        ],
-    },
+CANDIDATE_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+]
+
+RSS_FEEDS = {
+    "TAMIL_NADU": [
+        "https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss",
+        "https://timesofindia.indiatimes.com/rssfeeds/2950623.cms",
+    ],
+    "CINEMA": [
+        "https://www.thehindu.com/entertainment/movies/feeder/default.rss",
+        "https://timesofindia.indiatimes.com/rssfeeds/1081479906.cms",
+    ],
+    "WORLD_BREAKING": [
+        "https://www.thehindu.com/news/international/feeder/default.rss",
+        "https://feeds.bbci.co.uk/news/world/rss.xml",
+    ],
+    "SPORTS": [
+        "https://www.thehindu.com/sport/feeder/default.rss",
+        "https://www.espncricinfo.com/rss/content/story/feeds/0.xml",
+    ],
+    "GOOD_NEWS": [
+        "https://www.thehindu.com/sci-tech/feeder/default.rss",
+        "https://www.thebetterindia.com/feed/",
+    ],
 }
 
-# 3. DYNAMIC COLOR PALETTES FOR EACH CATEGORY RIBBON
-THEME_STYLES = {
-    "BREAKING": {"accent": (217, 56, 58), "date": (155, 62, 62), "corner": (28, 34, 56)},
-    "CINEMA": {"accent": (139, 92, 246), "date": (124, 91, 166), "corner": (38, 22, 68)},
-    "POLITICS": {"accent": (249, 115, 22), "date": (166, 90, 42), "corner": (56, 28, 14)},
-    "VIRAL": {"accent": (6, 182, 212), "date": (58, 122, 140), "corner": (14, 46, 58)},
-    "WHOLESOME": {"accent": (16, 185, 129), "date": (58, 125, 101), "corner": (14, 52, 38)},
+THEME_PALETTES = {
+    "TAMIL NADU": {"accent": (255, 214, 0), "badge_text": (15, 23, 42)},
+    "TN POLITICAL BUZZ": {"accent": (255, 193, 7), "badge_text": (15, 23, 42)},
+    "CINEMA UPDATE": {"accent": (255, 214, 0), "badge_text": (15, 23, 42)},
+    "CINEMA BUZZ": {"accent": (255, 179, 0), "badge_text": (15, 23, 42)},
+    "BREAKING NEWS": {"accent": (239, 68, 68), "badge_text": (255, 255, 255)},
+    "WORLD BUZZ": {"accent": (245, 158, 11), "badge_text": (15, 23, 42)},
+    "SPORTS UPDATE": {"accent": (34, 197, 94), "badge_text": (15, 23, 42)},
+    "SPORTS BUZZ": {"accent": (250, 204, 21), "badge_text": (15, 23, 42)},
+    "GOOD NEWS": {"accent": (56, 189, 248), "badge_text": (15, 23, 42)},
+    "TRENDING BUZZ": {"accent": (255, 214, 0), "badge_text": (15, 23, 42)},
 }
 
-BLOCKED_IMAGE_DOMAINS = (
-    "googleusercontent.com",
-    "gstatic.com",
-    "google.com",
-    "favicon",
-    "logo",
-    "default-image",
-    "placeholder",
-    "avatar",
-)
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    )
+}
 
-def load_json(path, default):
-    if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return default
 
-def save_json(path, data):
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-
-def is_valid_news_image(img_url):
-    if not img_url or not img_url.startswith("http"):
-        return False
-    lower_url = img_url.lower()
-    return not any(bad in lower_url for bad in BLOCKED_IMAGE_DOMAINS)
-
-def extract_direct_rss_image(entry):
-    """Only extracts verified direct RSS media tags (never guesses random links on Google News wrappers)."""
-    if "media_thumbnail" in entry and entry.media_thumbnail:
-        url = entry.media_thumbnail[0].get("url")
-        if is_valid_news_image(url):
-            return url
-    if "media_content" in entry and entry.media_content:
-        url = entry.media_content[0].get("url")
-        if is_valid_news_image(url):
-            return url
-    if "enclosures" in entry and entry.enclosures:
-        url = entry.enclosures[0].get("href")
-        if is_valid_news_image(url):
-            return url
-
-    # Only scrape og:image if the link is a direct publisher URL (not news.google.com)
-    if "news.google.com" not in entry.link:
+# ==============================================================================
+# HISTORY HELPERS
+# ==============================================================================
+def load_history() -> set:
+    if os.path.exists(HISTORY_FILE):
         try:
-            headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-            resp = requests.get(entry.link, headers=headers, allow_redirects=True, timeout=7)
-            match = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', resp.text, re.I)
-            if not match:
-                match = re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']', resp.text, re.I)
-            if match and is_valid_news_image(match.group(1)):
-                return match.group(1)
+            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, list):
+                    return set(data)
         except Exception:
             pass
+    return set()
 
-    return None
 
-def search_subject_photo(subject_query):
-    """Fetches a sharp, recognizable portrait/action photo of the exact person or subject in the news."""
+def save_history(seen_links: set) -> None:
+    trimmed = list(seen_links)[-500:]
+    with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+        json.dump(trimmed, f, indent=2, ensure_ascii=False)
+
+
+# ==============================================================================
+# RSS FETCHING
+# ==============================================================================
+def fetch_category_candidates(seen_links: set) -> dict:
+    collected = {}
+    for category, urls in RSS_FEEDS.items():
+        print(f"🔎 Scanning {category}...")
+        items = []
+        for url in urls:
+            try:
+                feed = feedparser.parse(url)
+                for entry in feed.entries[:8]:
+                    link = getattr(entry, "link", "").strip()
+                    title = getattr(entry, "title", "").strip()
+                    summary = re.sub(r"<[^>]+>", "", getattr(entry, "summary", "")).strip()
+                    if link and title and link not in seen_links:
+                        items.append({
+                            "title": title,
+                            "summary": summary[:300],
+                            "link": link,
+                        })
+                    if len(items) >= 4:
+                        break
+            except Exception as e:
+                print(f"⚠️ RSS error ({url}): {e}")
+            if len(items) >= 4:
+                break
+        if items:
+            collected[category] = items
+    return collected
+
+
+# ==============================================================================
+# GEMINI BATCH EDITORIAL GENERATION
+# ==============================================================================
+def build_gemini_client() -> genai.Client:
+    if not GEMINI_API_KEY:
+        raise ValueError("GEMINI_API_KEY is empty. Add it to GitHub Repository Secrets.")
+    return genai.Client(api_key=GEMINI_API_KEY)
+
+
+def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
+    if not candidates_by_cat:
+        return [], "No fresh RSS articles found outside history.json."
+
     try:
-        search_url = (
-            f"https://www.bing.com/images/async?q={quote_plus(subject_query)}"
-            f"&first=1&count=8&qft=+filterui:imagesize-large"
-        )
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-        }
-        resp = requests.get(search_url, headers=headers, timeout=8)
-        urls = re.findall(r'murl&quot;:&quot;(https?://[^&]+?)&quot;', resp.text)
-        valid_urls = [u for u in urls if is_valid_news_image(u)]
-        return valid_urls[:4]
-    except Exception:
-        return []
+        client = build_gemini_client()
+    except Exception as e:
+        return [], str(e)
 
-def fetch_category_candidates(urls, history):
-    items = []
-    for url in urls:
-        feed = feedparser.parse(url)
-        for entry in feed.entries[:4]:
-            if entry.link not in history:
-                items.append({
-                    "title": entry.title,
-                    "summary": entry.get("summary", "")[:280],
-                    "link": entry.link,
-                    "image_url": extract_direct_rss_image(entry),
-                })
-    return items[:6]
-
-def draft_all_categories_batch(client, categorized_items):
-    """Drafts all 5 categories in ONE single Gemini call + generates exact visual subject search queries."""
     prompt = f"""
-    You are STAR BOY, growth-focused Instagram Editor for @_.star._.boy.___.
-    For EACH category provided in INPUT_DATA below, pick the SINGLE highest-engagement, most shareable story.
+You are the Head Editor for the Instagram news & culture page @_.star._.boy.___.
+Pick the SINGLE strongest, freshest story from each category below and return ONLY a valid JSON array (no markdown fences).
 
-    CRITICAL RULES:
-    1. NEVER use the word "VIRAL" in the headline. Frame trending video stories by their real news subject.
-    2. CONFIRMED vs. BUZZ:
-       - Set "is_confirmed": true for officially verified news, official CCTV/press releases, or confirmed announcements.
-       - Set "is_confirmed": false for political chatter, rumors, unverified clips, or early speculation, and use cautious attribution ("Reports suggest...", "Sparked debate...").
-    3. SUBJECT COVER IMAGE QUERY ("image_search_query"):
-       - Write a precise 3-5 word Google/Bing image search query for the EXACT main person, actor, cricketer, or subject in the headline so the cover photo clearly shows who the news is about!
-       - Examples:
-         * News about Vijay -> "Thalapathy Vijay TVK Tamil Nadu"
-         * News about Rajinikanth -> "Superstar Rajinikanth latest"
-         * News about Vandalur tiger -> "Royal Bengal tiger forest India"
-         * News about Sarfaraz Khan -> "Sarfaraz Khan Indian cricketer"
-    4. Write a punchy Title-Case headline (max 9 words).
-    5. Write a high-retention Instagram caption with:
-       - 1 scroll-stopping hook line
-       - 2-3 crisp bullet points with verified facts only (never invent details)
-       - Match the CTA strictly to the category tone:
-         * For TAMIL_NADU & WORLD_BREAKING: NEVER say "Tag a friend". Ask for a respectful opinion ("What is your take on this? Comment below.") or public awareness ("Share this update so others stay informed.").
-         * For CINEMA & SPORTS: Use hype, prediction, or FDFS/watch-party prompts ("Rate the hype 1-10 below!" or "Send this to your FDFS gang!").
-         * For GOOD_NEWS: Use friendly "Tag a friend who needs to see this..." or "Send this to someone who needs a smile!" prompts.
-       - End with "Follow @_.star._.boy.___ for daily updates"
+RULES:
+1. Never use the word "VIRAL" in any ribbon_tag.
+2. Verified vs. Unverified Rule:
+   - If the story is officially confirmed/factual, use clean tags: "TAMIL NADU", "CINEMA UPDATE", "BREAKING NEWS", "SPORTS UPDATE", or "GOOD NEWS".
+   - If the story is a rumor, speculation, insider buzz, or unconfirmed report, use BUZZ tags: "TN POLITICAL BUZZ", "CINEMA BUZZ", "SPORTS BUZZ", "WORLD BUZZ", or "TRENDING BUZZ" and attribute cautiously ("Reports suggest...", "Buzz indicates...").
+3. "headline": Punchy uppercase 6-11 words, crisp magazine style.
+4. "image_search_query": Specific person/event name + keywords to find an accurate real photo (e.g., "Rajinikanth Chennai 2026" or "Rohit Sharma ODI cricket").
+5. "caption": 3-4 engaging sentences + a tone-matched CTA question at the end + 5 relevant hashtags including #StarBoyNews.
+6. Keep exact "source_link" and "category" from the chosen candidate.
 
-    Return ONLY a valid JSON object mapping each category_key to its draft object:
-    {{
-      "TAMIL_NADU": {{
-        "is_confirmed": true,
-        "headline": "Short Punchy Title-Case Headline",
-        "image_search_query": "Exact Main Person Or Subject Name",
-        "caption": "Full Instagram caption",
-        "hashtags": "#StarBoyUpdates #TamilNaduNews ...",
-        "source_link": "exact link from input",
-        "image_url": "exact image_url from input or null"
-      }}
-    }}
+INPUT CANDIDATES:
+{json.dumps(candidates_by_cat, ensure_ascii=False, indent=2)}
 
-    INPUT_DATA:
-    {json.dumps(categorized_items, indent=2)}
-    """
+OUTPUT JSON FORMAT (list of objects):
+[
+  {{
+    "category": "TAMIL_NADU",
+    "ribbon_tag": "TAMIL NADU",
+    "headline": "UPPERCASE HEADLINE HERE",
+    "image_search_query": "Specific search query for photo",
+    "caption": "Engaging Instagram caption with CTA and #hashtags",
+    "source_link": "https://..."
+  }}
+]
+"""
 
-    for model_name in ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]:
+    last_error = "Unknown Gemini error"
+    for model_name in CANDIDATE_MODELS:
         try:
             print(f"🤖 Drafting all categories with {model_name}...")
-            res = client.models.generate_content(
+            response = client.models.generate_content(
                 model=model_name,
                 contents=prompt,
-                config={"response_mime_type": "application/json"},
+                config=types.GenerateContentConfig(
+                    temperature=0.4,
+                    response_mime_type="application/json",
+                ),
             )
-            return json.loads(res.text)
+            raw_text = (response.text or "").strip()
+            raw_text = re.sub(r"^```json\s*|\s*```$", "", raw_text, flags=re.IGNORECASE)
+            drafts = json.loads(raw_text)
+            if isinstance(drafts, list) and drafts:
+                return drafts, ""
         except Exception as e:
+            last_error = str(e)
             print(f"⚠️ {model_name} unavailable ({e}), switching to backup model...")
-            time.sleep(2)
 
-    return {}
+    return [], last_error
 
-def load_font(size, bold=False):
-    candidates = [
-        "Montserrat-ExtraBold.ttf" if bold else "Inter-Regular.ttf",
-        r"C:\Windows\Fonts\segoeuib.ttf" if bold else r"C:\Windows\Fonts\segoeui.ttf",
-        r"C:\Windows\Fonts\arialbd.ttf" if bold else r"C:\Windows\Fonts\arial.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+
+# ==============================================================================
+# COVER PHOTO FETCHER (BING SUBJECT SEARCH -> ARTICLE OG:IMAGE -> FALLBACK)
+# ==============================================================================
+def fetch_og_image(article_url: str) -> Image.Image | None:
+    try:
+        resp = requests.get(article_url, headers=HEADERS, timeout=10)
+        if resp.status_code == 200:
+            match = re.search(
+                r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
+                resp.text,
+                re.IGNORECASE,
+            ) or re.search(
+                r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
+                resp.text,
+                re.IGNORECASE,
+            )
+            if match:
+                img_url = match.group(1).strip()
+                if not any(bad in img_url.lower() for bad in ["logo", "default", "placeholder", "icon"]):
+                    img_resp = requests.get(img_url, headers=HEADERS, timeout=10)
+                    if img_resp.status_code == 200:
+                        img = Image.open(BytesIO(img_resp.content)).convert("RGB")
+                        if img.width >= 400 and img.height >= 300:
+                            return img
+    except Exception:
+        pass
+    return None
+
+
+def fetch_bing_subject_image(query: str) -> Image.Image | None:
+    try:
+        search_url = f"https://www.bing.com/images/search?q={quote_plus(query)}&qft=+filterui:imagesize-large"
+        resp = requests.get(search_url, headers=HEADERS, timeout=10)
+        if resp.status_code == 200:
+            matches = re.findall(r'murl&quot;:&quot;(https?://[^&]+?)&quot;', resp.text)
+            for img_url in matches[:6]:
+                if any(bad in img_url.lower() for bad in ["logo", "vector", "clipart", "shutterstock"]):
+                    continue
+                try:
+                    img_resp = requests.get(img_url, headers=HEADERS, timeout=8)
+                    if img_resp.status_code == 200:
+                        img = Image.open(BytesIO(img_resp.content)).convert("RGB")
+                        if img.width >= 450 and img.height >= 350:
+                            return img
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    return None
+
+
+def get_cover_photo(article_url: str, search_query: str) -> Image.Image:
+    img = fetch_bing_subject_image(search_query) if search_query else None
+    if img is None:
+        img = fetch_og_image(article_url)
+    if img is None:
+        img = Image.new("RGB", (1080, 1350), (15, 23, 42))
+    return img
+
+
+# ==============================================================================
+# 1080x1350 PORTRAIT CARD RENDERER
+# ==============================================================================
+def load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    font_candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "C:/Windows/Fonts/arialbd.ttf",
+        "C:/Windows/Fonts/calibrib.ttf",
     ]
-    for path in candidates:
+    for path in font_candidates:
         if os.path.exists(path):
-            return ImageFont.truetype(path, size)
+            try:
+                return ImageFont.truetype(path, size=size)
+            except Exception:
+                pass
     return ImageFont.load_default()
 
-def build_full_bleed_photo(image_url, width, height, subject_query=""):
-    urls_to_try = []
-    # Prioritize direct RSS photo first, then subject-matched search results
-    if is_valid_news_image(image_url):
-        urls_to_try.append(image_url)
-    if subject_query:
-        urls_to_try.extend(search_subject_photo(subject_query))
 
-    for url in urls_to_try:
-        try:
-            resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
-            photo = Image.open(BytesIO(resp.content)).convert("RGB")
-            if photo.width < 400 or photo.height < 300:
-                continue
-            target_ratio = width / height
-            img_ratio = photo.width / photo.height
-            if img_ratio > target_ratio:
-                new_w = int(photo.height * target_ratio)
-                left = (photo.width - new_w) // 2
-                photo = photo.crop((left, 0, left + new_w, photo.height))
-            else:
-                new_h = int(photo.width / target_ratio)
-                # Keep top-biased crop so faces/heads are never cut off!
-                top = max(0, int((photo.height - new_h) * 0.20))
-                photo = photo.crop((0, top, photo.width, top + new_h))
-            photo = photo.resize((width, height), Image.Resampling.LANCZOS)
-            return ImageEnhance.Contrast(photo).enhance(1.08)
-        except Exception:
-            continue
-
-    fallback = Image.new("RGB", (width, height), (28, 32, 42))
-    fdraw = ImageDraw.Draw(fallback)
-    for y in range(height):
-        ratio = y / height
-        fdraw.line(
-            [(0, y), (width, y)],
-            fill=(
-                int(55 * (1 - ratio) + 12 * ratio),
-                int(48 * (1 - ratio) + 14 * ratio),
-                int(42 * (1 - ratio) + 18 * ratio),
-            ),
-        )
-    return fallback
-
-def apply_bottom_black_gradient(img):
-    W, H = img.size
-    gradient = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    gdraw = ImageDraw.Draw(gradient)
-    fade_start, fade_end = int(H * 0.36), int(H * 0.80)
-    for y in range(fade_start, H):
-        alpha = 255 if y >= fade_end else int(255 * (((y - fade_start) / (fade_end - fade_start)) ** 1.45))
-        gdraw.line([(0, y), (W, y)], fill=(5, 6, 8, alpha))
-    return Image.alpha_composite(img.convert("RGBA"), gradient).convert("RGB")
-
-def draw_slanted_badge(draw, x, y, text, font, accent_color, corner_color):
-    slant, pad_x, pad_y = 18, 26, 14
-    bbox = draw.textbbox((0, 0), text, font=font)
-    box_w = (bbox[2] - bbox[0]) + pad_x * 2
-    box_h = (bbox[3] - bbox[1]) + pad_y * 2
-
-    draw.polygon(
-        [(x + 14, y - 10), (x + box_w - 35, y - 10), (x + box_w - 35 - slant, y + 8), (x + 14 - slant, y + 8)],
-        fill=corner_color,
-    )
-    draw.polygon(
-        [(x + slant, y), (x + slant + box_w, y), (x + box_w, y + box_h), (x, y + box_h)],
-        fill=accent_color,
-    )
-
-    stripe_x = x + slant + box_w + 10
-    for i in range(2):
-        sx = stripe_x + i * 18
-        draw.polygon(
-            [(sx, y), (sx + 8, y), (sx + 8 - slant, y + box_h), (sx - slant, y + box_h)],
-            fill=accent_color,
-        )
-
-    draw.text((x + slant + pad_x, y + pad_y - 3), text, fill=(255, 255, 255), font=font)
-
-def render_card(draft, output_path):
-    W, H = 1080, 1350
-    palette = THEME_STYLES.get(draft["theme"], THEME_STYLES["BREAKING"])
-    accent, date_col, corner = palette["accent"], palette["date"], palette["corner"]
-
-    subject_query = draft.get("image_search_query") or draft["headline"]
-    img = apply_bottom_black_gradient(
-        build_full_bleed_photo(draft.get("image_url"), W, H, subject_query=subject_query)
-    )
-    draw = ImageDraw.Draw(img)
-
-    head_font = load_font(68, bold=True)
-    lines = textwrap.wrap(draft["headline"], width=22)[:3]
-    line_height = 82
-    left_margin = 92
-    handle_y = H - 135
-    head_bottom_y = handle_y - 52
-    head_top_y = head_bottom_y - (len(lines) * line_height)
-
-    draw_slanted_badge(draw, left_margin, head_top_y - 76, draft["tag"], load_font(27, bold=True), accent, corner)
-    draw.rectangle([left_margin, head_top_y + 6, left_margin + 11, head_bottom_y - 6], fill=accent)
-
-    text_x = left_margin + 32
-    y_cursor = head_top_y
-    last_end_x, last_y = text_x, y_cursor
-    for line in lines:
-        draw.text((text_x, y_cursor), line, fill=(255, 255, 255), font=head_font)
-        bbox = draw.textbbox((text_x, y_cursor), line, font=head_font)
-        last_end_x, last_y = bbox[2], y_cursor
-        y_cursor += line_height
-
-    date_font = load_font(30, bold=False)
-    date_str = datetime.now().strftime("%d/%m/%Y")
-    if last_end_x + 210 < W - 70:
-        draw.text((last_end_x + 22, last_y + 34), date_str, fill=date_col, font=date_font)
+def fit_cover_top_biased(img: Image.Image, target_w: int = 1080, target_h: int = 1350) -> Image.Image:
+    src_ratio = img.width / img.height
+    dst_ratio = target_w / target_h
+    if src_ratio > dst_ratio:
+        new_h = target_h
+        new_w = int(target_h * src_ratio)
+        resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        left = (new_w - target_w) // 2
+        return resized.crop((left, 0, left + target_w, target_h))
     else:
-        draw.text((text_x, y_cursor + 4), date_str, fill=date_col, font=date_font)
+        new_w = target_w
+        new_h = int(target_w / src_ratio)
+        resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        top = int((new_h - target_h) * 0.15)
+        return resized.crop((0, top, target_w, top + target_h))
 
-    draw.text((left_margin, handle_y), "@_.star._.boy.___", fill=(255, 255, 255), font=load_font(34, bold=True))
-    img.save(output_path)
-    print(f"✅ Saved {output_path} [{draft['tag']}] -> Photo query: '{subject_query}'")
 
-def send_card_to_telegram(idx, draft, img_path):
-    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendPhoto"
-    status_label = "VERIFIED" if draft.get("is_confirmed", True) else "BUZZ / UNCONFIRMED"
-    source_url = draft.get("source_link") or draft.get("link") or ""
-    caption = (
-        f"📌 DRAFT #{idx} [{draft['tag']} • {status_label}]\n\n"
-        f"{draft.get('caption', '')}\n\n"
-        f"{draft.get('hashtags', '')}\n\n"
-        f"🔗 {source_url}"
-    )
-    keyboard = {
-        "inline_keyboard": [[
-            {"text": f"✅ Approve #{idx}", "callback_data": f"approve_{idx}"},
-            {"text": f"❌ Reject #{idx}", "callback_data": f"reject_{idx}"}
-        ]]
-    }
-    with open(img_path, "rb") as photo:
-        res = requests.post(
-            url,
-            data={"chat_id": TELEGRAM_CHAT_ID, "caption": caption[:1024], "reply_markup": json.dumps(keyboard)},
-            files={"photo": photo},
-            timeout=30,
+def render_news_card(draft: dict, index: int) -> str:
+    W, H = 1080, 1350
+    ribbon_tag = draft.get("ribbon_tag", "BREAKING NEWS").upper().strip()
+    headline = draft.get("headline", "LATEST UPDATE").upper().strip()
+    palette = THEME_PALETTES.get(ribbon_tag, {"accent": (255, 214, 0), "badge_text": (15, 23, 42)})
+    accent = palette["accent"]
+    badge_text_color = palette["badge_text"]
+
+    # 1. Background cover photo
+    raw_photo = get_cover_photo(draft.get("source_link", ""), draft.get("image_search_query", ""))
+    canvas = fit_cover_top_biased(raw_photo, W, H)
+    canvas = ImageEnhance.Contrast(canvas).enhance(1.08)
+
+    # 2. Smooth bottom black gradient fade
+    gradient = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    g_draw = ImageDraw.Draw(gradient)
+    fade_start = int(H * 0.38)
+    for y in range(fade_start, H):
+        progress = (y - fade_start) / (H - fade_start)
+        alpha = int(min(248, (progress ** 1.55) * 255))
+        g_draw.line([(0, y), (W, y)], fill=(8, 10, 16, alpha))
+
+    canvas = Image.alpha_composite(canvas.convert("RGBA"), gradient)
+    draw = ImageDraw.Draw(canvas)
+
+    # 3. Fonts
+    tag_font = load_font(30)
+    headline_font = load_font(58)
+    meta_font = load_font(26)
+
+    # 4. Wrap headline lines & compute bottom layout
+    wrapped_lines = textwrap.wrap(headline, width=24)[:4]
+    line_height = 70
+    block_height = len(wrapped_lines) * line_height
+    bottom_margin = 115
+    headline_top = H - bottom_margin - block_height
+
+    # 5. Slanted ribbon tag above headline
+    tag_bbox = draw.textbbox((0, 0), ribbon_tag, font=tag_font)
+    tag_w = (tag_bbox[2] - tag_bbox[0]) + 48
+    tag_h = 52
+    ribbon_x = 68
+    ribbon_y = headline_top - tag_h - 26
+    slant = 16
+
+    ribbon_poly = [
+        (ribbon_x + slant, ribbon_y),
+        (ribbon_x + tag_w + slant, ribbon_y),
+        (ribbon_x + tag_w, ribbon_y + tag_h),
+        (ribbon_x, ribbon_y + tag_h),
+    ]
+    draw.polygon(ribbon_poly, fill=accent)
+    draw.text((ribbon_x + 26, ribbon_y + 10), ribbon_tag, font=tag_font, fill=badge_text_color)
+
+    # 6. Vertical accent bar + headline text
+    bar_x = 68
+    draw.rectangle([bar_x, headline_top + 6, bar_x + 10, headline_top + block_height - 6], fill=accent)
+
+    curr_y = headline_top
+    for line in wrapped_lines:
+        draw.text((bar_x + 28, curr_y), line, font=headline_font, fill=(255, 255, 255))
+        curr_y += line_height
+
+    # 7. Footer bar: DD/MM/YYYY date stamp & @_.star._.boy.___ handle
+    footer_y = H - 72
+    draw.line([(68, footer_y - 16), (W - 68, footer_y - 16)], fill=(255, 255, 255, 65), width=2)
+    date_str = datetime.now().strftime("%d/%m/%Y")
+    draw.text((68, footer_y), date_str, font=meta_font, fill=accent)
+
+    handle = "@_.star._.boy.___"
+    h_bbox = draw.textbbox((0, 0), handle, font=meta_font)
+    h_w = h_bbox[2] - h_bbox[0]
+    draw.text((W - 68 - h_w, footer_y), handle, font=meta_font, fill=(226, 232, 240))
+
+    out_path = os.path.join(OUTPUT_DIR, f"starboy_card_{index}.png")
+    canvas.convert("RGB").save(out_path, "PNG", optimize=True)
+    return out_path
+
+
+# ==============================================================================
+# TELEGRAM DELIVERY & STATUS NOTIFIER
+# ==============================================================================
+def notify_telegram_text(message: str) -> None:
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        return
+    try:
+        requests.post(
+            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
+            data={"chat_id": TELEGRAM_CHAT_ID, "text": message[:4000]},
+            timeout=15,
         )
-    if not res.ok:
-        print(f"Telegram Error on #{idx}:", res.text)
+    except Exception as e:
+        print(f"⚠️ Telegram alert failed: {e}")
 
-if __name__ == "__main__":
-    history = load_json(HISTORY_FILE, [])
-    client = genai.Client(api_key=GEMINI_API_KEY)
-    categorized_items = {}
 
-    for cat_key, meta in CATEGORY_FEEDS.items():
-        print(f"🔍 Scanning {cat_key}...")
-        items = fetch_category_candidates(meta["urls"], history)
-        if items:
-            categorized_items[cat_key] = items
+def send_to_telegram(image_path: str, draft: dict, index: int) -> bool:
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        print("⚠️ Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID.")
+        return False
 
-    drafts_map = draft_all_categories_batch(client, categorized_items)
-    batch = []
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendPhoto"
+    caption_text = (
+        f"🔥 #{index} | [{draft.get('ribbon_tag', 'UPDATE')}]\n\n"
+        f"{draft.get('caption', '')}\n\n"
+        f"🔗 Source: {draft.get('source_link', '')}"
+    )[:1020]
 
-    for idx, (cat_key, meta) in enumerate(CATEGORY_FEEDS.items(), start=1):
-        draft = drafts_map.get(cat_key)
-        if not draft or "headline" not in draft:
-            continue
-        fallback_item = categorized_items.get(cat_key, [{}])[0]
-        source_url = draft.get("source_link") or draft.get("link") or fallback_item.get("link", "")
-        draft["source_link"] = source_url
-        if not draft.get("image_url"):
-            draft["image_url"] = fallback_item.get("image_url")
+    reply_markup = {
+        "inline_keyboard": [
+            [{"text": f"✅ Approve #{index}", "callback_data": f"approve_{index}"}]
+        ]
+    }
 
-        is_confirmed = bool(draft.get("is_confirmed", True))
-        draft["theme"] = meta["theme"]
-        draft["tag"] = meta["confirmed_tag"] if is_confirmed else meta["buzz_tag"]
-        draft["category_key"] = cat_key
+    try:
+        with open(image_path, "rb") as photo_file:
+            resp = requests.post(
+                url,
+                data={
+                    "chat_id": TELEGRAM_CHAT_ID,
+                    "caption": caption_text,
+                    "reply_markup": json.dumps(reply_markup),
+                },
+                files={"photo": photo_file},
+                timeout=30,
+            )
+        if resp.status_code == 200:
+            return True
+        print(f"⚠️ Telegram API error ({resp.status_code}): {resp.text}")
+    except Exception as e:
+        print(f"⚠️ Telegram send failed: {e}")
+    return False
 
-        img_path = f"starboy_card_{idx}.png"
-        render_card(draft, img_path)
-        draft["image_path"] = img_path
-        batch.append(draft)
-        send_card_to_telegram(idx, draft, img_path)
-        if source_url:
-            history.append(source_url)
+
+# ==============================================================================
+# MAIN RUNNER
+# ==============================================================================
+def main():
+    seen_links = load_history()
+    candidates = fetch_category_candidates(seen_links)
+    drafts, error_reason = generate_batch_drafts(candidates)
+
+    sent_count = 0
+    batch_records = []
+
+    for idx, draft in enumerate(drafts, start=1):
+        card_path = render_news_card(draft, idx)
+        if send_to_telegram(card_path, draft, idx):
+            sent_count += 1
+            src = draft.get("source_link", "")
+            if src:
+                seen_links.add(src)
+            batch_records.append({"index": idx, **draft})
         time.sleep(1.5)
 
-    save_json(QUEUE_FILE, batch)
-    save_json(HISTORY_FILE, history[-300:])
-    print(f"🚀 Sent {len(batch)} category drafts to Telegram!")
+    with open(PENDING_FILE, "w", encoding="utf-8") as f:
+        json.dump(batch_records, f, indent=2, ensure_ascii=False)
+
+    save_history(seen_links)
+    print(f"🚀 Sent {sent_count} category drafts to Telegram!")
+
+    if sent_count == 0:
+        short_err = (error_reason or "Unknown reason")[:300]
+        notify_telegram_text(
+            f"⚠️ STAR BOY run finished with 0 drafts sent.\nReason: {short_err}"
+        )
+
+
+if __name__ == "__main__":
+    main()
