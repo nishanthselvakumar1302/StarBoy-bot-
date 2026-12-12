@@ -129,11 +129,13 @@ def fetch_category_candidates(seen_links: set) -> dict:
 
 
 # ==============================================================================
-# GEMINI BATCH EDITORIAL GENERATION
+# GEMINI BATCH EDITORIAL GENERATION (SUPPORTS BOTH AQ. AND AIza KEYS)
 # ==============================================================================
 def build_gemini_client() -> genai.Client:
     if not GEMINI_API_KEY:
         raise ValueError("GEMINI_API_KEY is empty. Add it to GitHub Repository Secrets.")
+    if GEMINI_API_KEY.startswith("AQ."):
+        return genai.Client(vertexai=True, api_key=GEMINI_API_KEY)
     return genai.Client(api_key=GEMINI_API_KEY)
 
 
