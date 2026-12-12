@@ -8,7 +8,7 @@ import calendar
 import textwrap
 from io import BytesIO
 from datetime import datetime, timezone
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 import feedparser
 import requests
@@ -37,10 +37,9 @@ GEMINI_MODELS = [
 ]
 
 PREFERRED_GROQ_MODELS = [
+    "qwen/qwen3.8-27b",
     "llama-3.3-70b-versatile",
     "meta-llama/llama-4-scout-17b-16e-instruct",
-    "openai/gpt-oss-120b",
-    "openai/gpt-oss-20b",
     "qwen/qwen3-32b",
     "moonshotai/kimi-k2-instruct",
 ]
@@ -96,11 +95,13 @@ HEADERS = {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
     ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://www.google.com/",
 }
 
 REDDIT_HEADERS = {
-    "User-Agent": "linux:starboy-news-engine:v2.1 (by /u/starboy_tn_media)",
+    "User-Agent": "linux:starboy-news-engine:v2.3 (by /u/starboy_tn_media)",
     "Accept": "application/json",
 }
 
@@ -110,7 +111,7 @@ BAD_IMAGE_KEYWORDS = [
     "redditstatic", "redditmedia.com/avatars", "styles.redditmedia",
 ]
 
-REDDIT_IMAGE_CACHE: dict[str, str] = {}
+FEED_IMAGE_CACHE: dict[str, str] = {}
 
 
 # ==============================================================================
@@ -147,6 +148,29 @@ def is_recent_entry(entry) -> bool:
         return True
 
 
+def extract_rss_entry_image(entry, base_url: str) -> str:
+    for media in getattr(entry, "media_content", []) or []:
+        u = media.get("url", "").strip()
+        if u:
+            return urljoin(base_url, u)
+    for thumb in getattr(entry, "media_thumbnail", []) or []:
+        u = thumb.get("url", "").strip()
+        if u:
+            return urljoin(base_url, u)
+    for enc in getattr(entry, "enclosures", []) or []:
+        if "image" in enc.get("type", "").lower() or enc.get("href", "").lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+            u = enc.get("href", "").strip()
+            if u:
+                return urljoin(base_url, u)
+    raw_html = getattr(entry, "summary", "") or ""
+    if getattr(entry, "content", None):
+        raw_html += " " + (entry.content[0].get("value", "") or "")
+    img_match = re.search(r'<img[^>]+src=["\']([^"\']+)["\']', raw_html, re.IGNORECASE)
+    if img_match:
+        return urljoin(base_url, img_match.group(1).strip())
+    return ""
+
+
 # ==============================================================================
 # PUBLISHER RSS + REDDIT JSON TREND FETCHING
 # ==============================================================================
@@ -180,7 +204,7 @@ def fetch_reddit_trending(subreddits: list[str], seen_links: set, limit: int = 4
                 if preview_images:
                     raw_img_url = html.unescape(preview_images[0].get("source", {}).get("url", ""))
                     if raw_img_url.startswith("http"):
-                        REDDIT_IMAGE_CACHE[permalink] = raw_img_url
+                        FEED_IMAGE_CACHE[permalink] = raw_img_url
 
                 items.append({
                     "title": title[:150],
@@ -215,6 +239,9 @@ def fetch_category_candidates(seen_links: set) -> dict:
                     raw_summary = re.sub(r"<[^>]+>", " ", getattr(entry, "summary", ""))
                     clean_summary = re.sub(r"\s+", " ", raw_summary).strip()
                     if link and title and link not in seen_links and not any(x["link"] == link for x in items):
+                        rss_img = extract_rss_entry_image(entry, link)
+                        if rss_img:
+                            FEED_IMAGE_CACHE[link] = rss_img
                         items.append({
                             "title": title[:150],
                             "summary": clean_summary[:110],
@@ -242,7 +269,6 @@ def fetch_category_candidates(seen_links: set) -> dict:
 # AI EDITORIAL GENERATION (40% CINEMA | 30% TN POLITICS | 20% CRICKET | 10% WORLD/TECH)
 # ==============================================================================
 def build_editorial_prompt(candidates_by_cat: dict) -> str:
-    # Alternate slot #5 between extra TN Politics/Buzz (to hit ~30% TN Politics) and India/World/Tech (~10%)
     include_second_tn_slot = random.random() < 0.5
     slot_5_instruction = (
         '5. "TN_BUZZ" (from TN_BUZZ or TN_POLITICS_VERIFIED): Second Tamil Nadu political speech, alliance clash, or trending Chennai/TN youth debate. Use "TN POLITICAL BUZZ" or "TAMIL NADU".'
@@ -266,14 +292,15 @@ STRICT RULES:
    Rumors/Reddit discussions/unconfirmed buzz -> "CINEMA BUZZ", "TN POLITICAL BUZZ", "SPORTS BUZZ", "WORLD BUZZ", "TRENDING BUZZ".
 3. "source_link": MUST copy the exact non-empty "link" URL from the chosen candidate.
 4. "headline": High-curiosity uppercase 6-11 words (magazine cover style).
-5. "subject_name": Visually searchable single person, team, or place (e.g., "Vijay", "M. K. Stalin", "Yuvan Shankar Raja", "Ajith Kumar", "Rajinikanth", "MS Dhoni", "Shubman Gill", "Chennai").
-6. "caption": 3 punchy sentences + 1 natural debate/tag-a-friend question (NEVER write the label "Question:") + 5 relevant hashtags including #StarBoyNews.
+5. "subject_name": Single famous person's full name in the story (e.g., "Vijay", "M. K. Stalin", "Yuvan Shankar Raja", "Ajith Kumar", "Rajinikanth", "Shreyas Iyer", "Shubman Gill", "MS Dhoni").
+6. "ai_visual_scene": Dramatic, text-free cinematic scene description (10-15 words) representing the story's mood/setting (e.g., "Chepauk cricket stadium under dramatic night floodlights with golden sparks, photorealistic editorial photography") used only if no press/Wikipedia photo exists.
+7. "caption": 3 punchy sentences + 1 natural debate/tag-a-friend question (NEVER write the label "Question:") + 5 relevant hashtags including #StarBoyNews.
 
 CANDIDATES:
 {json.dumps(candidates_by_cat, ensure_ascii=False)}
 
 JSON SCHEMA:
-{{"drafts": [{{"category": "CINEMA_UPDATE", "source_link": "https://...", "ribbon_tag": "CINEMA UPDATE", "headline": "UPPERCASE HEADLINE", "subject_name": "Vijay", "caption": "Caption + natural CTA + #hashtags"}}]}}"""
+{{"drafts": [{{"category": "CINEMA_UPDATE", "source_link": "https://...", "ribbon_tag": "CINEMA UPDATE", "headline": "UPPERCASE HEADLINE", "subject_name": "Vijay", "ai_visual_scene": "Dramatic cinema premiere spotlights on dark stage, photorealistic editorial", "caption": "Caption + natural CTA + #hashtags"}}]}}"""
 
 
 def parse_drafts_json(raw_text: str) -> list:
@@ -339,7 +366,7 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
                         contents=prompt,
                         config=types.GenerateContentConfig(
                             temperature=0.45,
-                            max_output_tokens=3000,
+                            max_output_tokens=3200,
                             response_mime_type="application/json",
                         ),
                     )
@@ -367,7 +394,7 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
                     json={
                         "model": groq_model,
                         "temperature": 0.45,
-                        "max_tokens": 3000,
+                        "max_tokens": 3200,
                         "response_format": {"type": "json_object"},
                         "messages": [
                             {
@@ -399,7 +426,7 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
 
 
 # ==============================================================================
-# ACCURATE PHOTO FETCHER (REDDIT PREVIEW -> ARTICLE OG:IMAGE -> WIKIPEDIA/COMMONS)
+# 4-LAYER PHOTO ENGINE (RSS/ARTICLE -> WIKI/COMMONS -> FREE AI EDITORIAL COVER)
 # ==============================================================================
 SUBJECT_ALIASES = {
     "vijay": "Vijay (actor)",
@@ -423,13 +450,35 @@ SUBJECT_ALIASES = {
     "sivakarthikeyan": "Sivakarthikeyan",
     "kamal": "Kamal Haasan",
     "kamal haasan": "Kamal Haasan",
+    "lokesh kanagaraj": "Lokesh Kanagaraj",
+    "nayanthara": "Nayanthara",
+    "trisha": "Trisha Krishnan",
     "dhoni": "MS Dhoni",
     "ms dhoni": "MS Dhoni",
     "ruturaj": "Ruturaj Gaikwad",
+    "ruturaj gaikwad": "Ruturaj Gaikwad",
     "sanju samson": "Sanju Samson",
+    "shreyas iyer": "Shreyas Iyer",
+    "shubman gill": "Shubman Gill",
+    "rohit sharma": "Rohit Sharma",
+    "virat kohli": "Virat Kohli",
+    "suryakumar yadav": "Suryakumar Yadav",
+    "ishan kishan": "Ishan Kishan",
+    "hardik pandya": "Hardik Pandya",
+    "jasprit bumrah": "Jasprit Bumrah",
+    "kl rahul": "KL Rahul",
+    "rishabh pant": "Rishabh Pant",
+    "ashton turner": "Ashton Turner",
     "csk": "Chennai Super Kings",
-    "tamil nadu": "Chennai",
-    "kollywood": "Tamil cinema",
+}
+
+CATEGORY_AI_SCENES = {
+    "CINEMA_UPDATE": "Dramatic cinema premiere stage with golden spotlights and film camera lens flare, dark moody background, photorealistic magazine cover",
+    "CINEMA_BUZZ": "Kollywood recording studio and cinema projector beam in dark atmospheric room with warm gold rim lighting, photorealistic",
+    "TN_POLITICS": "Chennai iconic skyline and public rally stage under dramatic evening sky with warm golden light, photorealistic editorial photography",
+    "TN_BUZZ": "Vibrant Chennai city twilight street lights and Marina coast atmosphere, moody cinematic dark tones, photorealistic",
+    "SPORTS": "Packed cricket stadium under intense night floodlights with golden stadium haze, photorealistic sports magazine photography",
+    "INDIA_WORLD_TECH": "Futuristic glowing digital globe and modern metropolitan skyline at night, dark obsidian and gold accents, photorealistic",
 }
 
 
@@ -442,11 +491,11 @@ def is_valid_image_url(url: str) -> bool:
     return not any(bad in lower for bad in BAD_IMAGE_KEYWORDS)
 
 
-def download_valid_image(img_url: str, min_w: int = 380, min_h: int = 260) -> Image.Image | None:
+def download_valid_image(img_url: str, min_w: int = 340, min_h: int = 240) -> Image.Image | None:
     if not is_valid_image_url(img_url):
         return None
     try:
-        resp = requests.get(img_url, headers=HEADERS, timeout=12)
+        resp = requests.get(img_url, headers=HEADERS, timeout=14)
         if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", "").lower():
             img = Image.open(BytesIO(resp.content)).convert("RGB")
             if img.width >= min_w and img.height >= min_h:
@@ -460,15 +509,17 @@ def fetch_article_lead_image(article_url: str) -> Image.Image | None:
     if not article_url or not article_url.startswith("http"):
         return None
 
-    if article_url in REDDIT_IMAGE_CACHE:
-        img = download_valid_image(REDDIT_IMAGE_CACHE[article_url])
+    # Layer 1: RSS media / Reddit preview image
+    if article_url in FEED_IMAGE_CACHE:
+        img = download_valid_image(FEED_IMAGE_CACHE[article_url])
         if img is not None:
-            print("🖼️ Matched Reddit post image!")
+            print("🖼️ Matched RSS/Reddit feed media image!")
             return img
 
     if "reddit.com" in article_url:
         return None
 
+    # Layer 2: Direct article page og:image / twitter:image / JSON-LD
     try:
         resp = requests.get(article_url, headers=HEADERS, timeout=12, allow_redirects=True)
         if resp.status_code != 200:
@@ -519,7 +570,7 @@ def fetch_wikipedia_or_commons_image(subject_name: str) -> Image.Image | None:
             for page in pages.values():
                 for key in ("original", "thumbnail"):
                     src = page.get(key, {}).get("source", "")
-                    img = download_valid_image(src, min_w=320, min_h=280)
+                    img = download_valid_image(src, min_w=300, min_h=260)
                     if img is not None:
                         print(f"🖼️ Matched Wikipedia photo for '{normalized}'")
                         return img
@@ -534,7 +585,7 @@ def fetch_wikipedia_or_commons_image(subject_name: str) -> Image.Image | None:
             "generator": "search",
             "gsrsearch": f"filetype:bitmap {normalized}",
             "gsrnamespace": 6,
-            "gsrlimit": 5,
+            "gsrlimit": 6,
             "prop": "imageinfo",
             "iiprop": "url",
             "iiurlwidth": 1200,
@@ -546,7 +597,7 @@ def fetch_wikipedia_or_commons_image(subject_name: str) -> Image.Image | None:
                 info_list = page.get("imageinfo", [])
                 if info_list:
                     src = info_list[0].get("thumburl") or info_list[0].get("url", "")
-                    img = download_valid_image(src, min_w=320, min_h=280)
+                    img = download_valid_image(src, min_w=300, min_h=260)
                     if img is not None:
                         print(f"🖼️ Matched Wikimedia Commons photo for '{normalized}'")
                         return img
@@ -556,16 +607,51 @@ def fetch_wikipedia_or_commons_image(subject_name: str) -> Image.Image | None:
     return None
 
 
-def get_cover_photo(article_url: str, subject_name: str, headline: str = "") -> Image.Image | None:
-    img = fetch_article_lead_image(article_url)
+def generate_ai_editorial_cover(ai_scene: str, category: str) -> Image.Image | None:
+    """Layer 4: Free zero-key AI editorial background via Pollinations Flux when no real photo exists."""
+    base_scene = (ai_scene or CATEGORY_AI_SCENES.get(category, "")).strip()
+    if not base_scene:
+        return None
+    full_prompt = (
+        f"{base_scene}, dramatic dark obsidian background, warm golden rim lighting, "
+        f"no text, no letters, no watermark, 8k magazine editorial photography"
+    )
+    seed = random.randint(1000, 999999)
+    url = f"https://image.pollinations.ai/prompt/{quote(full_prompt)}?width=1080&height=1350&nologo=true&seed={seed}"
+    try:
+        print(f"🎨 Generating AI editorial cover ({base_scene[:55]}...)...")
+        resp = requests.get(url, headers=HEADERS, timeout=30)
+        if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", "").lower():
+            img = Image.open(BytesIO(resp.content)).convert("RGB")
+            if img.width >= 512 and img.height >= 512:
+                return img
+    except Exception as e:
+        print(f"⚠️ AI cover generation skipped: {e}")
+    return None
+
+
+def get_cover_photo(draft: dict) -> Image.Image | None:
+    source_link = draft.get("source_link", "").strip()
+    subject_name = draft.get("subject_name", "").strip()
+    headline = draft.get("headline", "").strip()
+    category = draft.get("category", "").upper().strip()
+    ai_scene = draft.get("ai_visual_scene", "").strip()
+
+    # 1. RSS media / Reddit preview / Article og:image
+    img = fetch_article_lead_image(source_link)
+    # 2. Named person/team portrait on Wikipedia or Wikimedia Commons
     if img is None:
         img = fetch_wikipedia_or_commons_image(subject_name)
+    # 3. Keyword match from headline against known players/actors/leaders
     if img is None and headline:
         for key, alias in SUBJECT_ALIASES.items():
             if re.search(rf"\b{re.escape(key)}\b", headline.lower()):
                 img = fetch_wikipedia_or_commons_image(alias)
                 if img is not None:
                     break
+    # 4. Free AI editorial scene cover so high-engagement news is never skipped
+    if img is None:
+        img = generate_ai_editorial_cover(ai_scene, category)
     return img
 
 
@@ -615,7 +701,7 @@ def render_news_card(draft: dict, index: int) -> str | None:
         print(f"⚠️ Skipping incomplete draft #{index} (missing headline or source link).")
         return None
 
-    raw_photo = get_cover_photo(source_link, draft.get("subject_name", ""), headline)
+    raw_photo = get_cover_photo(draft)
     if raw_photo is None:
         print(f"⚠️ Skipping draft #{index} ('{headline}') because no valid cover photo was found.")
         return None
