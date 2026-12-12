@@ -12,7 +12,7 @@ from urllib.parse import quote, urljoin
 
 import feedparser
 import requests
-from PIL import Image, ImageDraw, ImageFont, ImageEnhance
+from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageFilter
 from google import genai
 from google.genai import types
 
@@ -29,7 +29,8 @@ PENDING_FILE = "pending_batch.json"
 OUTPUT_DIR = "output_cards"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-MAX_ARTICLE_AGE_HOURS = 36
+MAX_ARTICLE_AGE_HOURS = 48
+CARDS_PER_CATEGORY = 5
 
 GEMINI_MODELS = [
     "gemini-4-hydrogen",
@@ -44,45 +45,76 @@ PREFERRED_GROQ_MODELS = [
     "moonshotai/kimi-k2-instruct",
 ]
 
-# DIRECT VERIFIED PUBLISHERS (NO GOOGLE NEWS REDIRECTS)
-RSS_FEEDS = {
-    "CINEMA_VERIFIED": [
-        "https://indianexpress.com/section/entertainment/tamil/feed/",
-        "https://www.pinkvilla.com/rss/south.xml",
-        "https://www.indiaglitz.com/tamil/rss/news.xml",
-        "https://timesofindia.indiatimes.com/rssfeeds/1081479906.cms",
-    ],
-    "TN_POLITICS_VERIFIED": [
-        "https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss",
-        "https://www.thehindu.com/news/cities/chennai/feeder/default.rss",
-        "https://timesofindia.indiatimes.com/rssfeeds/2950623.cms",
-    ],
-    "SPORTS": [
-        "https://www.espncricinfo.com/rss/content/story/feeds/0.xml",
-        "https://www.thehindu.com/sport/cricket/feeder/default.rss",
-        "https://www.thehindu.com/sport/feeder/default.rss",
-    ],
-    "INDIA_WORLD_TECH": [
-        "https://www.thehindu.com/news/national/feeder/default.rss",
-        "https://www.thehindu.com/sci-tech/technology/feeder/default.rss",
-        "https://www.thehindu.com/news/international/feeder/default.rss",
-        "https://feeds.bbci.co.uk/news/world/rss.xml",
-    ],
-}
-
-# LIVE REDDIT COMMUNITIES FOR KOLLYWOOD & TAMIL NADU BUZZ
-REDDIT_FEEDS = {
-    "CINEMA_BUZZ": ["kollywood"],
-    "TN_BUZZ": ["TamilNadu", "Chennai"],
-}
-
-ALLOWED_TAGS_BY_SOURCE = {
-    "CINEMA_VERIFIED": ("CINEMA UPDATE", ["CINEMA UPDATE", "CINEMA BUZZ"]),
-    "CINEMA_BUZZ": ("CINEMA BUZZ", ["CINEMA BUZZ"]),
-    "TN_POLITICS_VERIFIED": ("TN POLITICS", ["TN POLITICS", "TAMIL NADU", "TN POLITICAL BUZZ"]),
-    "TN_BUZZ": ("TN POLITICAL BUZZ", ["TN POLITICAL BUZZ", "TRENDING BUZZ", "TAMIL NADU"]),
-    "SPORTS": ("SPORTS UPDATE", ["SPORTS UPDATE", "SPORTS BUZZ"]),
-    "INDIA_WORLD_TECH": ("BREAKING NEWS", ["BREAKING NEWS", "TECH & FUTURE", "GOOD NEWS", "WORLD BUZZ"]),
+# 4 CORE CONTENT PILLARS (5 CARDS GENERATED PER PILLAR = 20 CARDS PER RUN)
+CATEGORY_CONFIG = {
+    "CINEMA": {
+        "label": "Kollywood & Cinema",
+        "rss": [
+            "https://indianexpress.com/section/entertainment/tamil/feed/",
+            "https://www.pinkvilla.com/rss/south.xml",
+            "https://www.indiaglitz.com/tamil/rss/news.xml",
+            "https://timesofindia.indiatimes.com/rssfeeds/1081479906.cms",
+        ],
+        "reddit": ["kollywood"],
+        "default_tag": "CINEMA UPDATE",
+        "allowed_tags": ["CINEMA UPDATE", "CINEMA BUZZ"],
+        "editorial_rule": (
+            "Pick the 5 most shareable Kollywood, South Indian, or major pan-India cinema stories "
+            "(first looks, trailers, box office, song drops, casting rumors, or fan debates). "
+            "Use 'CINEMA UPDATE' for confirmed news and 'CINEMA BUZZ' for rumors/Reddit discussions."
+        ),
+        "ai_scene": "Dramatic cinema premiere stage with golden spotlights and film camera lens flare, dark moody background, photorealistic magazine cover",
+    },
+    "TAMIL_NADU": {
+        "label": "Tamil Nadu Politics & Trends",
+        "rss": [
+            "https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss",
+            "https://www.thehindu.com/news/cities/chennai/feeder/default.rss",
+            "https://timesofindia.indiatimes.com/rssfeeds/2950623.cms",
+        ],
+        "reddit": ["TamilNadu", "Chennai"],
+        "default_tag": "TN POLITICS",
+        "allowed_tags": ["TN POLITICS", "TN POLITICAL BUZZ", "TAMIL NADU", "TRENDING BUZZ"],
+        "editorial_rule": (
+            "Pick the 5 hottest Tamil Nadu political clashes, speeches (TVK/Vijay, DMK/Stalin/Udhayanidhi, ADMK, NTK, BJP), "
+            "Chennai civic updates, and trending TN youth discussions. Keep political framing balanced for sponsors. "
+            "Use 'TN POLITICS' or 'TAMIL NADU' for verified news, and 'TN POLITICAL BUZZ' or 'TRENDING BUZZ' for Reddit/unconfirmed buzz."
+        ),
+        "ai_scene": "Chennai iconic skyline and public rally stage under dramatic evening sky with warm golden light, photorealistic editorial photography",
+    },
+    "SPORTS": {
+        "label": "Cricket & Sports",
+        "rss": [
+            "https://www.espncricinfo.com/rss/content/story/feeds/0.xml",
+            "https://www.thehindu.com/sport/cricket/feeder/default.rss",
+            "https://www.thehindu.com/sport/feeder/default.rss",
+        ],
+        "reddit": ["Cricket", "csk"],
+        "default_tag": "SPORTS UPDATE",
+        "allowed_tags": ["SPORTS UPDATE", "SPORTS BUZZ"],
+        "editorial_rule": (
+            "Pick the 5 highest-engagement cricket & sports stories (Team India, CSK, Dhoni, Ruturaj, Sanju Samson, IPL, and major tournaments). "
+            "Use 'SPORTS UPDATE' for confirmed news and 'SPORTS BUZZ' for rumors/fan discussions."
+        ),
+        "ai_scene": "Packed cricket stadium under intense night floodlights with golden stadium haze, photorealistic sports magazine photography",
+    },
+    "INDIA_WORLD": {
+        "label": "India, World & Tech",
+        "rss": [
+            "https://www.thehindu.com/news/national/feeder/default.rss",
+            "https://www.thehindu.com/sci-tech/technology/feeder/default.rss",
+            "https://www.thehindu.com/news/international/feeder/default.rss",
+            "https://feeds.bbci.co.uk/news/world/rss.xml",
+        ],
+        "reddit": [],
+        "default_tag": "BREAKING NEWS",
+        "allowed_tags": ["BREAKING NEWS", "WORLD BUZZ", "TECH & FUTURE", "GOOD NEWS"],
+        "editorial_rule": (
+            "Pick the 5 most impactful Indian national headlines, global breaking news, AI/tech breakthroughs, or uplifting stories. "
+            "Use 'BREAKING NEWS', 'TECH & FUTURE', 'GOOD NEWS', or 'WORLD BUZZ'."
+        ),
+        "ai_scene": "Futuristic glowing digital globe and modern metropolitan skyline at night, dark obsidian and gold accents, photorealistic",
+    },
 }
 
 THEME_PALETTES = {
@@ -111,7 +143,7 @@ HEADERS = {
 }
 
 REDDIT_HEADERS = {
-    "User-Agent": "linux:starboy-news-engine:v2.4 (by /u/starboy_tn_media)",
+    "User-Agent": "linux:starboy-news-engine:v3.0 (by /u/starboy_tn_media)",
     "Accept": "application/json",
 }
 
@@ -141,7 +173,7 @@ def load_history() -> set:
 
 
 def save_history(seen_links: set) -> None:
-    trimmed = list(seen_links)[-600:]
+    trimmed = list(seen_links)[-1000:]
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
         json.dump(trimmed, f, indent=2, ensure_ascii=False)
 
@@ -183,13 +215,13 @@ def extract_rss_entry_image(entry, base_url: str) -> str:
 
 
 # ==============================================================================
-# PUBLISHER RSS + REDDIT JSON TREND FETCHING
+# PUBLISHER RSS + REDDIT JSON TREND FETCHING (DEEPER POOL FOR 5 CARDS/CATEGORY)
 # ==============================================================================
-def fetch_reddit_trending(subreddits: list[str], bucket_name: str, seen_links: set, limit: int = 4) -> list:
+def fetch_reddit_trending(subreddits: list[str], bucket_name: str, seen_links: set, limit: int = 5) -> list:
     items = []
     now_ts = datetime.now(timezone.utc).timestamp()
     for sub in subreddits:
-        url = f"https://www.reddit.com/r/{sub}/hot.json?limit=15"
+        url = f"https://www.reddit.com/r/{sub}/hot.json?limit=18"
         try:
             resp = requests.get(url, headers=REDDIT_HEADERS, timeout=12)
             if resp.status_code != 200:
@@ -232,88 +264,73 @@ def fetch_reddit_trending(subreddits: list[str], bucket_name: str, seen_links: s
     return items
 
 
-def fetch_category_candidates(seen_links: set) -> dict:
-    collected = {}
+def fetch_candidates_for_category(cat_key: str, cfg: dict, seen_links: set) -> list:
+    print(f"🔎 Scanning {cat_key} ({cfg['label']})...")
+    items = []
+    rss_target = 8 if not cfg["reddit"] else 6
 
-    for category, urls in RSS_FEEDS.items():
-        print(f"🔎 Scanning {category}...")
-        items = []
-        limit = 5 if category in ("CINEMA_VERIFIED", "TN_POLITICS_VERIFIED") else 4
-        for url in urls:
-            try:
-                resp = requests.get(url, headers=HEADERS, timeout=12)
-                feed = feedparser.parse(resp.content)
-                for entry in feed.entries[:12]:
-                    if not is_recent_entry(entry):
-                        continue
-                    link = getattr(entry, "link", "").strip()
-                    title = getattr(entry, "title", "").strip()
-                    raw_summary = re.sub(r"<[^>]+>", " ", getattr(entry, "summary", ""))
-                    clean_summary = re.sub(r"\s+", " ", raw_summary).strip()
-                    if link and title and link not in seen_links and not any(x["link"] == link for x in items):
-                        rss_img = extract_rss_entry_image(entry, link)
-                        if rss_img:
-                            FEED_IMAGE_CACHE[link] = rss_img
-                        LINK_SOURCE_BUCKET[link] = category
-                        items.append({
-                            "title": title[:150],
-                            "summary": clean_summary[:110],
-                            "link": link,
-                        })
-                    if len(items) >= limit:
-                        break
-            except Exception as e:
-                print(f"⚠️ RSS error ({url}): {e}")
-            if len(items) >= limit:
-                break
-        if items:
-            collected[category] = items
+    for url in cfg["rss"]:
+        try:
+            resp = requests.get(url, headers=HEADERS, timeout=12)
+            feed = feedparser.parse(resp.content)
+            for entry in feed.entries[:15]:
+                if not is_recent_entry(entry):
+                    continue
+                link = getattr(entry, "link", "").strip()
+                title = getattr(entry, "title", "").strip()
+                raw_summary = re.sub(r"<[^>]+>", " ", getattr(entry, "summary", ""))
+                clean_summary = re.sub(r"\s+", " ", raw_summary).strip()
+                if link and title and link not in seen_links and not any(x["link"] == link for x in items):
+                    rss_img = extract_rss_entry_image(entry, link)
+                    if rss_img:
+                        FEED_IMAGE_CACHE[link] = rss_img
+                    LINK_SOURCE_BUCKET[link] = cat_key
+                    items.append({
+                        "title": title[:150],
+                        "summary": clean_summary[:110],
+                        "link": link,
+                    })
+                if len(items) >= rss_target:
+                    break
+        except Exception as e:
+            print(f"⚠️ RSS error ({url}): {e}")
+        if len(items) >= rss_target:
+            break
 
-    for buzz_cat, subs in REDDIT_FEEDS.items():
-        print(f"🔥 Scanning Reddit {buzz_cat} ({', '.join(subs)})...")
-        reddit_items = fetch_reddit_trending(subs, buzz_cat, seen_links, limit=4)
-        if reddit_items:
-            collected[buzz_cat] = reddit_items
+    if cfg["reddit"]:
+        reddit_items = fetch_reddit_trending(cfg["reddit"], cat_key, seen_links, limit=4)
+        for r_item in reddit_items:
+            if not any(x["link"] == r_item["link"] for x in items):
+                items.append(r_item)
 
-    return collected
+    return items
 
 
 # ==============================================================================
-# AI EDITORIAL GENERATION (STRICT SOURCE-BUCKET GROUNDING)
+# PER-CATEGORY AI EDITORIAL GENERATION (5 CARDS PER CATEGORY, ZERO TRUNCATION)
 # ==============================================================================
-def build_editorial_prompt(candidates_by_cat: dict) -> str:
-    include_second_tn_slot = random.random() < 0.5
-    slot_5_instruction = (
-        '5. Pick 1 story ONLY from TN_BUZZ or TN_POLITICS_VERIFIED -> ribbon_tag "TN POLITICAL BUZZ" or "TAMIL NADU".'
-        if include_second_tn_slot
-        else '5. Pick 1 story ONLY from INDIA_WORLD_TECH -> ribbon_tag "BREAKING NEWS", "TECH & FUTURE", or "GOOD NEWS".'
-    )
+def build_category_prompt(cat_key: str, cfg: dict, candidates: list, count: int = CARDS_PER_CATEGORY) -> str:
+    allowed_str = ", ".join(f'"{t}"' for t in cfg["allowed_tags"])
+    return f"""You are Head Editor for @_.star._.boy.___ (a high-engagement Tamil Nadu youth news, Kollywood & cricket Instagram brand).
+From the candidates below in category **{cfg['label']}**, select up to **{count} distinct stories** (never repeat a link) and return ONLY valid JSON: {{"drafts": [...]}}.
 
-    return f"""You are Head Editor for @_.star._.boy.___.
-Select up to 5 distinct stories (no duplicate links) and return ONLY valid JSON: {{"drafts": [...]}}.
-NEVER mix categories—each slot MUST pull its link ONLY from the specified candidate bucket!
-
-SLOTS TO PICK:
-1. Pick 1 story ONLY from CINEMA_VERIFIED -> ribbon_tag MUST be "CINEMA UPDATE".
-2. Pick 1 story ONLY from CINEMA_BUZZ (or a second item from CINEMA_VERIFIED) -> ribbon_tag MUST be "CINEMA BUZZ".
-3. Pick 1 story ONLY from TN_POLITICS_VERIFIED or TN_BUZZ -> ribbon_tag MUST be "TN POLITICS" or "TN POLITICAL BUZZ".
-4. Pick 1 story ONLY from SPORTS -> ribbon_tag MUST be "SPORTS UPDATE" or "SPORTS BUZZ".
-{slot_5_instruction}
+CATEGORY INSTRUCTION:
+{cfg['editorial_rule']}
 
 STRICT RULES:
-1. NEVER use the word "VIRAL" in ribbon_tag.
-2. FACTUAL GROUNDING: Stick strictly to the facts, names, and locations stated in the candidate's title and summary. NEVER invent locations like "Chennai" if a cricket match or event took place elsewhere!
+1. Allowed `ribbon_tag` values ONLY: {allowed_str}. Never use the word "VIRAL".
+2. FACTUAL GROUNDING: Stick strictly to the facts, names, and locations in each candidate's title and summary. Never invent cities or details not present in the source.
 3. "source_link": Copy the exact non-empty "link" URL from the chosen candidate.
-4. "headline": High-curiosity uppercase 6-11 words.
-5. "subject_name": Single famous person's full name in the story (e.g., "Vijay", "M. K. Stalin", "Yuvan Shankar Raja", "Ajith Kumar", "Rajinikanth", "Shreyas Iyer", "Ashton Turner", "MS Dhoni").
+4. "headline": High-curiosity uppercase 6-11 words (magazine cover style).
+5. "subject_name": Single famous person's full name in the story (e.g., "Vijay", "M. K. Stalin", "Yuvan Shankar Raja", "Ajith Kumar", "Rajinikanth", "Shreyas Iyer", "MS Dhoni").
 6. "ai_visual_scene": Dramatic, text-free cinematic scene description (10-15 words) used only if no real photo exists.
 7. "caption": 3 punchy sentences + 1 natural debate question (NEVER write the label "Question:") + 5 relevant hashtags including #StarBoyNews.
 
 CANDIDATES:
-{json.dumps(candidates_by_cat, ensure_ascii=False)}
+{json.dumps(candidates, ensure_ascii=False)}
 
 JSON SCHEMA:
-{{"drafts": [{{"category": "CINEMA_VERIFIED", "source_link": "https://...", "ribbon_tag": "CINEMA UPDATE", "headline": "UPPERCASE HEADLINE", "subject_name": "Vijay", "ai_visual_scene": "Dramatic cinema spotlights on dark stage, photorealistic editorial", "caption": "Caption + natural CTA + #hashtags"}}]}}"""
+{{"drafts": [{{"category": "{cat_key}", "source_link": "https://...", "ribbon_tag": "{cfg['default_tag']}", "headline": "UPPERCASE HEADLINE", "subject_name": "Name", "ai_visual_scene": "Cinematic editorial background description", "caption": "Caption + natural CTA + #hashtags"}}]}}"""
 
 
 def parse_drafts_json(raw_text: str) -> list:
@@ -330,8 +347,7 @@ def parse_drafts_json(raw_text: str) -> list:
     return []
 
 
-def enforce_source_bucket_tags(drafts: list) -> list:
-    """Guarantees a SPORTS link never renders with a CINEMA UPDATE tag (or vice versa)."""
+def sanitize_category_drafts(drafts: list, cat_key: str, cfg: dict) -> list:
     fixed = []
     seen = set()
     for d in drafts:
@@ -339,16 +355,12 @@ def enforce_source_bucket_tags(drafts: list) -> list:
         if not link or link in seen:
             continue
         seen.add(link)
-
-        true_bucket = LINK_SOURCE_BUCKET.get(link)
-        if true_bucket and true_bucket in ALLOWED_TAGS_BY_SOURCE:
-            default_tag, allowed_tags = ALLOWED_TAGS_BY_SOURCE[true_bucket]
-            current_tag = d.get("ribbon_tag", "").upper().strip()
-            d["category"] = true_bucket
-            if current_tag not in allowed_tags:
-                d["ribbon_tag"] = default_tag
+        d["category"] = cat_key
+        tag = d.get("ribbon_tag", "").upper().strip()
+        if tag not in cfg["allowed_tags"]:
+            d["ribbon_tag"] = cfg["default_tag"]
         fixed.append(d)
-    return fixed
+    return fixed[:CARDS_PER_CATEGORY]
 
 
 def get_available_groq_models() -> list:
@@ -378,11 +390,14 @@ def get_available_groq_models() -> list:
     return PREFERRED_GROQ_MODELS
 
 
-def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
-    if not candidates_by_cat:
-        return [], "No fresh articles found within the last 36 hours."
+def generate_category_drafts(
+    cat_key: str, cfg: dict, candidates: list, groq_models: list
+) -> tuple[list, str]:
+    if not candidates:
+        return [], f"No fresh articles for {cat_key}."
 
-    prompt = build_editorial_prompt(candidates_by_cat)
+    target_count = min(CARDS_PER_CATEGORY, len(candidates))
+    prompt = build_category_prompt(cat_key, cfg, candidates, count=target_count)
     errors = []
 
     if GEMINI_API_KEY:
@@ -394,17 +409,17 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
             )
             for model_name in GEMINI_MODELS:
                 try:
-                    print(f"🤖 Drafting weighted batch with {model_name}...")
+                    print(f"🤖 Drafting {target_count} {cat_key} cards with {model_name}...")
                     response = client.models.generate_content(
                         model=model_name,
                         contents=prompt,
                         config=types.GenerateContentConfig(
                             temperature=0.4,
-                            max_output_tokens=3200,
+                            max_output_tokens=2600,
                             response_mime_type="application/json",
                         ),
                     )
-                    drafts = enforce_source_bucket_tags(parse_drafts_json(response.text or ""))
+                    drafts = sanitize_category_drafts(parse_drafts_json(response.text or ""), cat_key, cfg)
                     if drafts:
                         return drafts, ""
                 except Exception as e:
@@ -415,10 +430,9 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
             errors.append(str(e)[:120])
 
     if GROQ_API_KEY:
-        groq_models = get_available_groq_models()
         for groq_model in groq_models:
             try:
-                print(f"⚡ Drafting weighted batch with Groq ({groq_model})...")
+                print(f"⚡ Drafting {target_count} {cat_key} cards with Groq ({groq_model})...")
                 resp = requests.post(
                     "https://api.groq.com/openai/v1/chat/completions",
                     headers={
@@ -428,7 +442,7 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
                     json={
                         "model": groq_model,
                         "temperature": 0.4,
-                        "max_tokens": 3200,
+                        "max_tokens": 2600,
                         "response_format": {"type": "json_object"},
                         "messages": [
                             {
@@ -442,10 +456,14 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
                 )
                 if resp.status_code == 200:
                     content = resp.json()["choices"][0]["message"]["content"]
-                    drafts = enforce_source_bucket_tags(parse_drafts_json(content))
+                    drafts = sanitize_category_drafts(parse_drafts_json(content), cat_key, cfg)
                     if drafts:
                         return drafts, ""
                     err = f"{groq_model}: empty drafts"
+                elif resp.status_code == 429:
+                    err = f"{groq_model} rate limited (429), sleeping 5s..."
+                    print(f"⚠️ {err}")
+                    time.sleep(5)
                 else:
                     err = f"{groq_model} ({resp.status_code}): {resp.text[:160]}"
                 errors.append(err)
@@ -504,15 +522,6 @@ SUBJECT_ALIASES = {
     "rishabh pant": "Rishabh Pant",
     "ashton turner": "Ashton Turner",
     "csk": "Chennai Super Kings",
-}
-
-CATEGORY_AI_SCENES = {
-    "CINEMA_VERIFIED": "Dramatic cinema premiere stage with golden spotlights and film camera lens flare, dark moody background, photorealistic magazine cover",
-    "CINEMA_BUZZ": "Kollywood recording studio and cinema projector beam in dark atmospheric room with warm gold rim lighting, photorealistic",
-    "TN_POLITICS_VERIFIED": "Chennai iconic skyline and public rally stage under dramatic evening sky with warm golden light, photorealistic editorial photography",
-    "TN_BUZZ": "Vibrant Chennai city twilight street lights and Marina coast atmosphere, moody cinematic dark tones, photorealistic",
-    "SPORTS": "Packed cricket stadium under intense night floodlights with golden stadium haze, photorealistic sports magazine photography",
-    "INDIA_WORLD_TECH": "Futuristic glowing digital globe and modern metropolitan skyline at night, dark obsidian and gold accents, photorealistic",
 }
 
 
@@ -640,7 +649,8 @@ def fetch_wikipedia_or_commons_image(subject_name: str) -> Image.Image | None:
 
 
 def generate_ai_editorial_cover(ai_scene: str, category: str) -> Image.Image | None:
-    base_scene = (ai_scene or CATEGORY_AI_SCENES.get(category, "")).strip()
+    fallback_scene = CATEGORY_CONFIG.get(category, {}).get("ai_scene", "")
+    base_scene = (ai_scene or fallback_scene).strip()
     if not base_scene:
         return None
     full_prompt = (
@@ -683,7 +693,7 @@ def get_cover_photo(draft: dict) -> Image.Image | None:
 
 
 # ==============================================================================
-# 1080x1350 PORTRAIT CARD RENDERER
+# 1080x1350 PORTRAIT CARD RENDERER (WITH WIDE SPLIT-BANNER FACE PROTECTION)
 # ==============================================================================
 def load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     font_candidates = [
@@ -704,6 +714,33 @@ def load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
 def fit_cover_top_biased(img: Image.Image, target_w: int = 1080, target_h: int = 1350) -> Image.Image:
     src_ratio = img.width / img.height
     dst_ratio = target_w / target_h
+
+    if src_ratio >= 1.35:
+        bg_h = target_h
+        bg_w = int(target_h * src_ratio)
+        bg = img.resize((bg_w, bg_h), Image.Resampling.LANCZOS)
+        left = (bg_w - target_w) // 2
+        bg = bg.crop((left, 0, left + target_w, target_h))
+        bg = bg.filter(ImageFilter.GaussianBlur(radius=28))
+        bg = ImageEnhance.Brightness(bg).enhance(0.45)
+
+        fg_w = target_w
+        fg_h = int(target_w / src_ratio)
+        fg = img.resize((fg_w, fg_h), Image.Resampling.LANCZOS).convert("RGBA")
+
+        alpha_mask = Image.new("L", (fg_w, fg_h), 255)
+        m_draw = ImageDraw.Draw(alpha_mask)
+        feather_start = int(fg_h * 0.72)
+        for y in range(feather_start, fg_h):
+            fade = int(255 * (1.0 - (y - feather_start) / (fg_h - feather_start)))
+            m_draw.line([(0, y), (fg_w, y)], fill=max(0, fade))
+        fg.putalpha(alpha_mask)
+
+        canvas = bg.convert("RGBA")
+        top_offset = max(0, int((target_h * 0.56 - fg_h) * 0.35))
+        canvas.paste(fg, (0, top_offset), fg)
+        return canvas.convert("RGB")
+
     if src_ratio > dst_ratio:
         new_h = target_h
         new_w = int(target_h * src_ratio)
@@ -855,44 +892,58 @@ def send_to_telegram(image_path: str, draft: dict, index: int) -> bool:
             )
         if resp.status_code == 200:
             return True
-        print(f"⚠️ Telegram API error ({resp.status_code}): {resp.text}")
+        if resp.status_code == 429:
+            retry_after = resp.json().get("parameters", {}).get("retry_after", 5)
+            print(f"⚠️ Telegram rate limit hit, waiting {retry_after}s...")
+            time.sleep(retry_after + 1)
+        else:
+            print(f"⚠️ Telegram API error ({resp.status_code}): {resp.text}")
     except Exception as e:
         print(f"⚠️ Telegram send failed: {e}")
     return False
 
 
 # ==============================================================================
-# MAIN RUNNER
+# MAIN RUNNER (5 CARDS PER CATEGORY ACROSS ALL 4 CATEGORIES)
 # ==============================================================================
 def main():
     seen_links = load_history()
-    candidates = fetch_category_candidates(seen_links)
-    drafts, error_reason = generate_batch_drafts(candidates)
+    groq_models = get_available_groq_models() if GROQ_API_KEY else []
 
     sent_count = 0
     batch_records = []
+    errors = []
 
-    for draft in drafts:
-        next_idx = sent_count + 1
-        card_path = render_news_card(draft, next_idx)
-        if not card_path:
-            continue
-        if send_to_telegram(card_path, draft, next_idx):
-            sent_count += 1
-            src = draft.get("source_link", "")
-            if src:
-                seen_links.add(src)
-            batch_records.append({"index": next_idx, **draft})
-        time.sleep(1.5)
+    for cat_key, cfg in CATEGORY_CONFIG.items():
+        candidates = fetch_candidates_for_category(cat_key, cfg, seen_links)
+        drafts, err = generate_category_drafts(cat_key, cfg, candidates, groq_models)
+        if err:
+            errors.append(f"{cat_key}: {err}")
+
+        for draft in drafts:
+            next_idx = sent_count + 1
+            card_path = render_news_card(draft, next_idx)
+            if not card_path:
+                continue
+            if send_to_telegram(card_path, draft, next_idx):
+                sent_count += 1
+                src = draft.get("source_link", "")
+                if src:
+                    seen_links.add(src)
+                batch_records.append({"index": next_idx, **draft})
+            time.sleep(2.0)
+
+        # Brief pause between category LLM calls to stay within free-tier TPM limits
+        time.sleep(2.5)
 
     with open(PENDING_FILE, "w", encoding="utf-8") as f:
         json.dump(batch_records, f, indent=2, ensure_ascii=False)
 
     save_history(seen_links)
-    print(f"🚀 Sent {sent_count} category drafts to Telegram!")
+    print(f"🚀 Sent {sent_count} total drafts across all categories to Telegram!")
 
     if sent_count == 0:
-        short_err = (error_reason or "No complete drafts with valid cover photos.")[:350]
+        short_err = (" | ".join(errors)[:350]) or "No complete drafts with valid cover photos."
         notify_telegram_text(
             f"⚠️ STAR BOY run finished with 0 drafts sent.\nReason: {short_err}"
         )
