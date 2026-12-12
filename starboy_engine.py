@@ -31,9 +31,13 @@ GEMINI_MODELS = [
     "gemini-3.5-flash-lite",
 ]
 
-GROQ_MODELS = [
+PREFERRED_GROQ_MODELS = [
     "llama-3.3-70b-versatile",
-    "llama-3.1-8b-instant",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
+    "qwen/qwen3-32b",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
 ]
 
 RSS_FEEDS = {
@@ -134,12 +138,12 @@ def fetch_category_candidates(seen_links: set) -> dict:
 
 
 # ==============================================================================
-# AI EDITORIAL GENERATION (GEMINI + GROQ FREE FALLBACK)
+# AI EDITORIAL GENERATION (GEMINI + AUTO-DISCOVERED GROQ MODELS)
 # ==============================================================================
 def build_editorial_prompt(candidates_by_cat: dict) -> str:
     return f"""
 You are the Head Editor for the Instagram news & culture page @_.star._.boy.___.
-Pick the SINGLE strongest, freshest story from each category below and return ONLY a valid JSON array (no markdown fences, no extra wrapper object).
+Pick the SINGLE strongest, freshest story from each category below and return ONLY valid JSON in the exact object format shown below.
 
 RULES:
 1. Never use the word "VIRAL" in any ribbon_tag.
@@ -154,17 +158,19 @@ RULES:
 INPUT CANDIDATES:
 {json.dumps(candidates_by_cat, ensure_ascii=False, indent=2)}
 
-OUTPUT JSON FORMAT (list of 5 objects):
-[
-  {{
-    "category": "TAMIL_NADU",
-    "ribbon_tag": "TAMIL NADU",
-    "headline": "UPPERCASE HEADLINE HERE",
-    "image_search_query": "Specific search query for photo",
-    "caption": "Engaging Instagram caption with CTA and #hashtags",
-    "source_link": "https://..."
-  }}
-]
+OUTPUT JSON FORMAT:
+{{
+  "drafts": [
+    {{
+      "category": "TAMIL_NADU",
+      "ribbon_tag": "TAMIL NADU",
+      "headline": "UPPERCASE HEADLINE HERE",
+      "image_search_query": "Specific search query for photo",
+      "caption": "Engaging Instagram caption with CTA and #hashtags",
+      "source_link": "https://..."
+    }}
+  ]
+}}
 """
 
 
@@ -174,10 +180,35 @@ def parse_drafts_json(raw_text: str) -> list:
     if isinstance(parsed, list):
         return parsed
     if isinstance(parsed, dict):
+        if isinstance(parsed.get("drafts"), list):
+            return parsed["drafts"]
         for val in parsed.values():
             if isinstance(val, list):
                 return val
     return []
+
+
+def get_available_groq_models() -> list:
+    try:
+        resp = requests.get(
+            "https://api.groq.com/openai/v1/models",
+            headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+            timeout=15,
+        )
+        if resp.status_code == 200:
+            all_ids = [
+                m["id"]
+                for m in resp.json().get("data", [])
+                if not any(skip in m["id"].lower() for skip in ["whisper", "guard", "tts", "embed", "vision"])
+            ]
+            ordered = [m for m in PREFERRED_GROQ_MODELS if m in all_ids]
+            remaining = [m for m in all_ids if m not in ordered]
+            combined = ordered + remaining
+            if combined:
+                return combined[:5]
+    except Exception as e:
+        print(f"⚠️ Could not fetch Groq model list: {e}")
+    return PREFERRED_GROQ_MODELS
 
 
 def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
@@ -215,9 +246,10 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
         except Exception as e:
             last_error = str(e)
 
-    # 2. Automatic Free-Tier Groq Fallback
+    # 2. Automatic Free-Tier Groq Fallback (with live model discovery + JSON mode)
     if GROQ_API_KEY:
-        for groq_model in GROQ_MODELS:
+        groq_models = get_available_groq_models()
+        for groq_model in groq_models:
             try:
                 print(f"⚡ Drafting all categories with Groq ({groq_model})...")
                 resp = requests.post(
@@ -229,10 +261,11 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
                     json={
                         "model": groq_model,
                         "temperature": 0.4,
+                        "response_format": {"type": "json_object"},
                         "messages": [
                             {
                                 "role": "system",
-                                "content": "Return ONLY a valid JSON array of news draft objects.",
+                                "content": "You are a JSON API. Return ONLY a valid JSON object containing a 'drafts' array.",
                             },
                             {"role": "user", "content": prompt},
                         ],
@@ -244,12 +277,13 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
                     drafts = parse_drafts_json(content)
                     if drafts:
                         return drafts, ""
+                    last_error = f"Groq ({groq_model}) returned empty drafts list."
                 else:
-                    last_error = f"Groq {resp.status_code}: {resp.text[:250]}"
-                    print(f"⚠️ {groq_model} error: {last_error}")
+                    last_error = f"Groq ({groq_model}) {resp.status_code}: {resp.text[:250]}"
+                    print(f"⚠️ {last_error}")
             except Exception as e:
-                last_error = str(e)
-                print(f"⚠️ {groq_model} failed: {e}")
+                last_error = f"Groq ({groq_model}) exception: {e}"
+                print(f"⚠️ {last_error}")
 
     return [], last_error
 
