@@ -91,13 +91,13 @@ CATEGORY_CONFIG = {
         ],
         "reddit": ["kollywood"],
         "default_tag": "CINEMA UPDATE",
-        "allowed_tags": ["CINEMA UPDATE", "CINEMA BUZZ", "OFFICIAL"],
+        "allowed_tags": ["CINEMA UPDATE", "CINEMA BUZZ"],
         "editorial_rule": (
-            "Write like @chennaiist! Pick ONLY viral Kollywood & South Cinema updates that fans share immediately: "
-            "1) Direct quotes from actors/directors/music directors at audio launches or interviews (include '- Speaker Name' in quote_author), "
-            "2) Official first-look posters, title announcements, cameo confirmations, or X/Instagram posts by stars (e.g., Anirudh, Yuvan, Suriya, Rajini, Kamal, SK, STR), "
-            "3) Shooting-spot photos or box-office/clash buzz. "
-            "NEVER pick boring festival film reviews, generic Bollywood gossip, or TV serial news!"
+            "Select ONLY high-buzz Kollywood & South Cinema updates that fans immediately share: "
+            "1) Direct quotes from actors, directors, or music directors at audio launches/interviews (format headline as '\"QUOTE\" - SPEAKER NAME', e.g., '\"I AM DOING A FILM WITH STR\" - SANTHANAM' or '\"BACK WITH THE ONE\" - ANIRUDH'), "
+            "2) Official first-look posters, title announcements, cameo confirmations (e.g., 'PRODUCER THANU CONFIRMS SANDEEP REDDY VANGA CAMEO IN ARASAN'), or star X/Instagram posts (Anirudh, Yuvan, Suriya, Rajinikanth, Kamal Haasan, Sivakarthikeyan), "
+            "3) Shooting-spot buzz, box-office milestones, or release clashes. "
+            "STRICTLY REJECT boring foreign/art-house festival film reviews, generic Bollywood gossip, or TV serial news!"
         ),
         "ai_scene": "Dramatic Kollywood cinema premiere stage with golden spotlights and camera lens flare, dark moody obsidian background, photorealistic",
     },
@@ -113,7 +113,7 @@ CATEGORY_CONFIG = {
         "allowed_tags": ["TN POLITICS", "TN POLITICAL BUZZ", "TAMIL NADU", "TRENDING BUZZ"],
         "editorial_rule": (
             "Pick ONLY high-impact Tamil Nadu news that affects daily life or sparks youth debate: "
-            "school/college rain or wildlife holidays, court orders, major political clashes/speeches (TVK/Vijay, DMK/Stalin/Udhayanidhi, ADMK, NTK, BJP), "
+            "school/college holidays, court orders, major political clashes/speeches (TVK/Vijay, DMK/Stalin/Udhayanidhi, ADMK, NTK, BJP), "
             "or viral Chennai/TN trending incidents. Skip dry tenders or routine meetings."
         ),
         "ai_scene": "Chennai iconic skyline and public rally stage under dramatic evening sky with warm golden light, photorealistic editorial photography",
@@ -129,8 +129,8 @@ CATEGORY_CONFIG = {
         "default_tag": "SPORTS UPDATE",
         "allowed_tags": ["SPORTS UPDATE", "SPORTS BUZZ"],
         "editorial_rule": (
-            "Pick ONLY viral cricket & sports stories: player quotes (with '- Player Name' in quote_author), "
-            "CSK/Dhoni/Ruturaj/Sanju Samson buzz, Team India (Rohit, Kohli, Gill, Ishan Kishan, Siraj, Bumrah) moments, or major match records."
+            "Pick ONLY viral cricket & sports stories: player quotes, CSK/Dhoni/Ruturaj/Sanju Samson buzz, "
+            "Team India (Rohit, Kohli, Gill, Ishan Kishan, Siraj, Bumrah) moments, or major match records."
         ),
         "ai_scene": "Packed cricket stadium under intense night floodlights with golden stadium haze, photorealistic sports magazine photography",
     },
@@ -153,7 +153,6 @@ CATEGORY_CONFIG = {
 }
 
 THEME_PALETTES = {
-    "OFFICIAL": {"accent": (255, 214, 0), "badge_text": (15, 23, 42)},
     "CINEMA UPDATE": {"accent": (255, 214, 0), "badge_text": (15, 23, 42)},
     "CINEMA BUZZ": {"accent": (255, 179, 0), "badge_text": (15, 23, 42)},
     "TN POLITICS": {"accent": (255, 214, 0), "badge_text": (15, 23, 42)},
@@ -179,7 +178,7 @@ HEADERS = {
 }
 
 REDDIT_HEADERS = {
-    "User-Agent": "linux:starboy-news-engine:v5.0 (by /u/starboy_tn_media)",
+    "User-Agent": "linux:starboy-news-engine:v5.1 (by /u/starboy_tn_media)",
     "Accept": "application/json",
 }
 
@@ -265,9 +264,9 @@ def score_trend_velocity(item: dict, cross_source_tokens: Counter) -> float:
         if kw in title_lower:
             score += 28.0
 
-    # Extra boost for direct quote headlines (e.g. 'Actor X says...', 'Director Y reveals...')
-    if any(q in title_lower for q in ["'", "\"", "says", "reveals", "confirms", "opens up", "shares"]):
-        score += 18.0
+    # Boost direct star quotes & social media reactions
+    if any(q in title_lower for q in ["'", "\"", "says", "reveals", "confirms", "opens up", "shares", "tweet", "posted"]):
+        score += 22.0
 
     words = set(re.findall(r"\b[a-z]{4,}\b", title_lower))
     for w in words:
@@ -400,32 +399,23 @@ def fetch_candidates_for_category(cat_key: str, cfg: dict, seen_links: set) -> l
 
 
 # ==============================================================================
-# PER-CATEGORY AI EDITORIAL GENERATION (@chennaiist VIRAL QUOTE & UPDATE STYLE)
+# PER-CATEGORY AI EDITORIAL GENERATION (VIRAL KOLLYWOOD QUOTE & UPDATE STYLE)
 # ==============================================================================
 def build_category_prompt(cat_key: str, cfg: dict, candidates: list, count: int = CARDS_PER_CATEGORY) -> str:
     allowed_str = ", ".join(f'"{t}"' for t in cfg["allowed_tags"])
-    return f"""You are Head Content Editor for @_.star._.boy.___ (a viral Tamil Nadu pop-culture, Kollywood & cricket Instagram page styled like @chennaiist).
-From the candidates below in **{cfg['label']}**, pick ONLY the **{count} most viral, fan-shareable updates** and return ONLY valid JSON: {{"drafts": [...]}}.
+    return f"""You are Head Content Editor for @_.star._.boy.___ (a viral Tamil Nadu pop-culture, Kollywood & cricket Instagram page).
+Candidates below are pre-ranked by real-time `trend_score`. Pick ONLY the **{count} most viral, DM-shareable updates** and return ONLY valid JSON: {{"drafts": [...]}}.
 
 CATEGORY INSTRUCTION:
 {cfg['editorial_rule']}
 
-WRITING STYLE (@chennaiist FORMAT):
-- Instead of boring newspaper headlines, write crisp, punchy **1–2 sentence statements or direct quotes** that fans immediately share!
-- Examples of great `headline` style:
-  * "Back with The One." (with `quote_author`: "- Anirudh")
-  * "Producer Thanu confirms that Sandeep Reddy Vanga has made a cameo in Arasan." (with `quote_author`: "")
-  * "I'm doing a film with STR." (with `quote_author`: "- Santhanam")
-  * "Superstar Rajinikanth and Kamal Haasan from the sets of Dharman 🔥" (with `quote_author`: "")
-  * "Suriya 49 — Directed by Arun Matheswaran, an Anirudh Musical." (with `quote_author`: "")
-
 STRICT RULES:
 1. Allowed `ribbon_tag` values ONLY: {allowed_str}. Never use the word "VIRAL".
-2. FACTUAL GROUNDING: Stick strictly to the facts, names, and quotes in each candidate. Never invent cities or fake quotes.
-3. "source_link": Copy the exact non-empty "link" URL from the chosen candidate.
-4. "headline": Crisp, high-impact 7–16 words (sentence case—NOT all-caps—so it reads like an authentic social media breaking card).
-5. "quote_author": If the headline is a direct quote or statement by a person, put "- Name" (e.g., "- Anirudh", "- RJ Balaji", "- Shubman Gill"); otherwise leave empty `""`.
-6. "subject_name": Single most famous star, leader, or cricketer in the story (e.g., "Anirudh Ravichander", "Suriya", "Vijay", "Rajinikanth", "Sivakarthikeyan", "Shubman Gill").
+2. QUALITY OVER QUANTITY: Skip boring routine news or obscure film reviews. Only pick updates that make Tamil fans comment, debate, or share to friends.
+3. FACTUAL GROUNDING: Stick strictly to the facts, names, and quotes in each candidate. Never invent cities or fake quotes.
+4. "source_link": Copy the exact non-empty "link" URL from the chosen candidate.
+5. "headline": High-curiosity uppercase 6-11 words (magazine cover style—if it's a star quote, include attribution like `"BACK WITH THE ONE" - ANIRUDH` or `SURIYA 49: ARUN MATHESWARAN & ANIRUDH REUNITE`).
+6. "subject_name": Single most famous star, leader, or cricketer in the story (e.g., "Anirudh Ravichander", "Suriya", "Vijay", "Rajinikanth", "Kamal Haasan", "Sivakarthikeyan", "Shubman Gill", "MS Dhoni").
 7. "ai_visual_scene": Dramatic, text-free cinematic scene description (10-15 words) used only if no real photo exists.
 8. "caption": 2 punchy hook sentences + 1 natural fan debate question + `"Follow @_.star._.boy.___ for instant TN & Cinema alerts ⚡"` + 5 hashtags including #StarBoyNews.
 
@@ -433,7 +423,7 @@ CANDIDATES:
 {json.dumps(candidates, ensure_ascii=False)}
 
 JSON SCHEMA:
-{{"drafts": [{{"category": "{cat_key}", "source_link": "https://...", "ribbon_tag": "{cfg['default_tag']}", "headline": "Punchy social statement or quote here", "quote_author": "- Speaker Name", "subject_name": "Star Name", "ai_visual_scene": "Cinematic editorial background description", "caption": "Caption + CTA + #hashtags"}}]}}"""
+{{"drafts": [{{"category": "{cat_key}", "source_link": "https://...", "ribbon_tag": "{cfg['default_tag']}", "headline": "UPPERCASE HEADLINE OR QUOTE", "subject_name": "Star Name", "ai_visual_scene": "Cinematic editorial background description", "caption": "Caption + CTA + #hashtags"}}]}}"""
 
 
 def parse_drafts_json(raw_text: str) -> list:
@@ -769,13 +759,13 @@ def generate_ai_editorial_cover(ai_scene: str, category: str) -> Image.Image | N
         f"no text, no letters, no watermark, 8k magazine editorial photography"
     )
     seed = random.randint(1000, 999999)
-    url = f"https://image.pollinations.ai/prompt/{quote(full_prompt)}?width={CARD_WIDTH}&height=740&nologo=true&seed={seed}"
+    url = f"https://image.pollinations.ai/prompt/{quote(full_prompt)}?width={CARD_WIDTH}&height={CARD_HEIGHT}&nologo=true&seed={seed}"
     try:
         print(f"🎨 Generating AI editorial cover ({base_scene[:55]}...)...")
         resp = requests.get(url, headers=HEADERS, timeout=30)
         if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", "").lower():
             img = Image.open(BytesIO(resp.content)).convert("RGB")
-            if img.width >= 512 and img.height >= 400:
+            if img.width >= 512 and img.height >= 512:
                 return img
     except Exception as e:
         print(f"⚠️ AI cover generation skipped: {e}")
@@ -804,7 +794,7 @@ def get_cover_photo(draft: dict) -> Image.Image | None:
 
 
 # ==============================================================================
-# @chennaiist-STYLE 1080x1080 TOP-HEADER + FULL UNCROPPED PHOTO RENDERER
+# UNCHANGED CRISP 1080x1080 EDGE-TO-EDGE MAGAZINE COVER RENDERER
 # ==============================================================================
 def load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     font_candidates = [
@@ -822,8 +812,7 @@ def load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
-def fit_photo_panel(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
-    """Fits photo into the bottom 1080x740 panel cleanly without slicing faces or adding blur."""
+def fit_cover_crisp_edge_to_edge(img: Image.Image, target_w: int = CARD_WIDTH, target_h: int = CARD_HEIGHT) -> Image.Image:
     src_ratio = img.width / img.height
     dst_ratio = target_w / target_h
 
@@ -838,25 +827,25 @@ def fit_photo_panel(img: Image.Image, target_w: int, target_h: int) -> Image.Ima
         best_left = excess_w // 2
         best_score = -1.0
         for candidate_left in (0, excess_w // 2, excess_w):
-            crop_box = resized.crop((candidate_left, 0, candidate_left + target_w, int(target_h * 0.75)))
+            crop_box = resized.crop((candidate_left, 0, candidate_left + target_w, int(target_h * 0.65)))
             stat = ImageStat.Stat(crop_box.convert("L"))
-            if stat.stddev[0] > best_score:
-                best_score = stat.stddev[0]
+            score = stat.stddev[0]
+            if score > best_score:
+                best_score = score
                 best_left = candidate_left
         return resized.crop((best_left, 0, best_left + target_w, target_h))
     else:
         new_w = target_w
         new_h = int(target_w / src_ratio)
         resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        top = int((new_h - target_h) * 0.12)  # Top-biased so faces are never clipped
+        top = int((new_h - target_h) * 0.12)
         return resized.crop((0, top, target_w, top + target_h))
 
 
 def render_news_card(draft: dict, index: int) -> str | None:
     W, H = CARD_WIDTH, CARD_HEIGHT
     ribbon_tag = draft.get("ribbon_tag", "BREAKING NEWS").upper().strip()
-    headline = draft.get("headline", "").strip()
-    quote_author = draft.get("quote_author", "").strip()
+    headline = draft.get("headline", "").upper().strip()
     source_link = draft.get("source_link", "").strip()
 
     if not headline or not source_link.startswith("http"):
@@ -872,64 +861,74 @@ def render_news_card(draft: dict, index: int) -> str | None:
     accent = palette["accent"]
     badge_text_color = palette["badge_text"]
 
-    # Fonts
-    brand_font = load_font(23)
-    tag_font = load_font(21)
-    headline_font = load_font(38)
-    author_font = load_font(30)
+    # 1. Crisp edge-to-edge cover photo
+    canvas = fit_cover_crisp_edge_to_edge(raw_photo, W, H)
+    canvas = ImageEnhance.Contrast(canvas).enhance(1.10)
+    canvas = ImageEnhance.Sharpness(canvas).enhance(1.08)
 
-    # Wrap headline for clean top header panel
-    wrapped_lines = textwrap.wrap(headline, width=42)[:3]
-    line_height = 48
-    text_block_h = len(wrapped_lines) * line_height
-    author_h = 44 if quote_author else 0
+    # 2. Smooth bottom dark gradient vignette
+    gradient = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    g_draw = ImageDraw.Draw(gradient)
+    fade_start = int(H * 0.44)
+    for y in range(fade_start, H):
+        progress = (y - fade_start) / (H - fade_start)
+        alpha = int(min(248, (progress ** 1.45) * 255))
+        g_draw.line([(0, y), (W, y)], fill=(8, 10, 16, alpha))
 
-    header_h = 112 + text_block_h + author_h + 28
-    header_h = max(290, min(390, header_h))
-    photo_h = H - header_h
-
-    # 1. Pure obsidian dark canvas (#0A0D14)
-    canvas = Image.new("RGB", (W, H), (10, 13, 20))
+    canvas = Image.alpha_composite(canvas.convert("RGBA"), gradient)
     draw = ImageDraw.Draw(canvas)
 
-    # 2. Top Brand Header: @_.star._.boy.___ on left + Category Pill on right
-    draw.text((48, 34), "STAR BOY", font=brand_font, fill=(255, 255, 255))
-    sb_bbox = draw.textbbox((48, 34), "STAR BOY", font=brand_font)
-    draw.text((sb_bbox[2] + 12, 34), "|  @_.star._.boy.___", font=tag_font, fill=(148, 163, 184))
+    # 3. Fonts
+    tag_font = load_font(28)
+    headline_font = load_font(52)
+    meta_font = load_font(24)
 
+    # 4. Wrap headline lines & compute bottom layout
+    wrapped_lines = textwrap.wrap(headline, width=26)[:4]
+    line_height = 62
+    block_height = len(wrapped_lines) * line_height
+    bottom_margin = 98
+    headline_top = H - bottom_margin - block_height
+
+    # 5. Slanted ribbon tag above headline
     tag_bbox = draw.textbbox((0, 0), ribbon_tag, font=tag_font)
-    tag_w = (tag_bbox[2] - tag_bbox[0]) + 28
-    tag_h = 34
-    tag_x = W - 48 - tag_w
-    tag_y = 30
-    draw.rounded_rectangle([tag_x, tag_y, tag_x + tag_w, tag_y + tag_h], radius=6, fill=accent)
-    draw.text((tag_x + 14, tag_y + 5), ribbon_tag, font=tag_font, fill=badge_text_color)
+    tag_w = (tag_bbox[2] - tag_bbox[0]) + 44
+    tag_h = 48
+    ribbon_x = 60
+    ribbon_y = headline_top - tag_h - 22
+    slant = 15
 
-    # Subtle divider line under brand bar
-    draw.line([(48, 82), (W - 48, 82)], fill=(30, 41, 59), width=2)
+    ribbon_poly = [
+        (ribbon_x + slant, ribbon_y),
+        (ribbon_x + tag_w + slant, ribbon_y),
+        (ribbon_x + tag_w, ribbon_y + tag_h),
+        (ribbon_x, ribbon_y + tag_h),
+    ]
+    draw.polygon(ribbon_poly, fill=accent)
+    draw.text((ribbon_x + 24, ribbon_y + 9), ribbon_tag, font=tag_font, fill=badge_text_color)
 
-    # 3. Punchy Quote / Statement Text in Upper Header
-    curr_y = 102
+    # 6. Vertical accent bar + headline text
+    bar_x = 60
+    draw.rectangle([bar_x, headline_top + 6, bar_x + 9, headline_top + block_height - 6], fill=accent)
+
+    curr_y = headline_top
     for line in wrapped_lines:
-        draw.text((48, curr_y), line, font=headline_font, fill=(248, 250, 252))
+        draw.text((bar_x + 26, curr_y), line, font=headline_font, fill=(255, 255, 255))
         curr_y += line_height
 
-    if quote_author:
-        if not quote_author.startswith("-"):
-            quote_author = f"- {quote_author}"
-        draw.text((48, curr_y + 8), quote_author, font=author_font, fill=accent)
+    # 7. Footer bar: DD/MM/YYYY date stamp & @_.star._.boy.___ handle
+    footer_y = H - 62
+    draw.line([(60, footer_y - 14), (W - 60, footer_y - 14)], fill=(255, 255, 255, 70), width=2)
+    date_str = datetime.now().strftime("%d/%m/%Y")
+    draw.text((60, footer_y), date_str, font=meta_font, fill=accent)
 
-    # 4. Crisp Full-Width Photo Panel in Lower 70% (zero blur, zero face cropping)
-    photo_panel = fit_photo_panel(raw_photo, W, photo_h)
-    photo_panel = ImageEnhance.Contrast(photo_panel).enhance(1.06)
-    photo_panel = ImageEnhance.Sharpness(photo_panel).enhance(1.06)
-    canvas.paste(photo_panel, (0, header_h))
-
-    # Thin gold accent separator between header and photo
-    draw.rectangle([0, header_h, W, header_h + 4], fill=accent)
+    handle = "@_.star._.boy.___"
+    h_bbox = draw.textbbox((0, 0), handle, font=meta_font)
+    h_w = h_bbox[2] - h_bbox[0]
+    draw.text((W - 60 - h_w, footer_y), handle, font=meta_font, fill=(226, 232, 240))
 
     out_path = os.path.join(OUTPUT_DIR, f"starboy_card_{index}.png")
-    canvas.save(out_path, "PNG", optimize=True)
+    canvas.convert("RGB").save(out_path, "PNG", optimize=True)
     return out_path
 
 
