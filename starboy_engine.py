@@ -1,7 +1,9 @@
 import os
 import re
+import html
 import json
 import time
+import random
 import calendar
 import textwrap
 from io import BytesIO
@@ -43,48 +45,48 @@ PREFERRED_GROQ_MODELS = [
     "moonshotai/kimi-k2-instruct",
 ]
 
-# VERIFIED DIRECT NEWS PUBLISHERS + LIVE KOLLYWOOD & TN BUZZ FEEDS
+# DIRECT VERIFIED PUBLISHERS (NO GOOGLE NEWS REDIRECTS)
 RSS_FEEDS = {
-    "TN_VERIFIED": [
+    "CINEMA_VERIFIED": [
+        "https://indianexpress.com/section/entertainment/tamil/feed/",
+        "https://www.pinkvilla.com/rss/south.xml",
+        "https://www.indiaglitz.com/tamil/rss/news.xml",
+    ],
+    "TN_POLITICS_VERIFIED": [
         "https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss",
         "https://www.thehindu.com/news/cities/chennai/feeder/default.rss",
         "https://timesofindia.indiatimes.com/rssfeeds/2950623.cms",
     ],
-    "TN_BUZZ": [
-        "https://www.reddit.com/r/TamilNadu/hot/.rss?limit=10",
-        "https://www.reddit.com/r/Chennai/hot/.rss?limit=10",
-    ],
-    "CINEMA_VERIFIED": [
-        "https://www.thehindu.com/entertainment/movies/feeder/default.rss",
-        "https://timesofindia.indiatimes.com/rssfeeds/1081479906.cms",
-        "https://indianexpress.com/section/entertainment/tamil/feed/",
-    ],
-    "CINEMA_BUZZ": [
-        "https://www.pinkvilla.com/rss/south.xml",
-        "https://www.indiaglitz.com/tamil/rss/news.xml",
-        "https://www.reddit.com/r/kollywood/hot/.rss?limit=12",
-    ],
     "SPORTS": [
-        "https://www.thehindu.com/sport/feeder/default.rss",
         "https://www.espncricinfo.com/rss/content/story/feeds/0.xml",
+        "https://www.thehindu.com/sport/cricket/feeder/default.rss",
+        "https://www.thehindu.com/sport/feeder/default.rss",
     ],
-    "INDIA_WORLD": [
+    "INDIA_WORLD_TECH": [
         "https://www.thehindu.com/news/national/feeder/default.rss",
+        "https://www.thehindu.com/sci-tech/technology/feeder/default.rss",
         "https://www.thehindu.com/news/international/feeder/default.rss",
         "https://feeds.bbci.co.uk/news/world/rss.xml",
     ],
 }
 
+# LIVE REDDIT COMMUNITIES FOR KOLLYWOOD & TAMIL NADU BUZZ
+REDDIT_FEEDS = {
+    "CINEMA_BUZZ": ["kollywood"],
+    "TN_BUZZ": ["TamilNadu", "Chennai"],
+}
+
 THEME_PALETTES = {
+    "CINEMA UPDATE": {"accent": (255, 214, 0), "badge_text": (15, 23, 42)},
+    "CINEMA BUZZ": {"accent": (255, 179, 0), "badge_text": (15, 23, 42)},
     "TN POLITICS": {"accent": (255, 214, 0), "badge_text": (15, 23, 42)},
     "TN POLITICAL BUZZ": {"accent": (255, 179, 0), "badge_text": (15, 23, 42)},
     "TAMIL NADU": {"accent": (255, 214, 0), "badge_text": (15, 23, 42)},
-    "CINEMA UPDATE": {"accent": (255, 214, 0), "badge_text": (15, 23, 42)},
-    "CINEMA BUZZ": {"accent": (255, 179, 0), "badge_text": (15, 23, 42)},
-    "BREAKING NEWS": {"accent": (239, 68, 68), "badge_text": (255, 255, 255)},
-    "WORLD BUZZ": {"accent": (245, 158, 11), "badge_text": (15, 23, 42)},
     "SPORTS UPDATE": {"accent": (34, 197, 94), "badge_text": (15, 23, 42)},
     "SPORTS BUZZ": {"accent": (250, 204, 21), "badge_text": (15, 23, 42)},
+    "BREAKING NEWS": {"accent": (239, 68, 68), "badge_text": (255, 255, 255)},
+    "WORLD BUZZ": {"accent": (245, 158, 11), "badge_text": (15, 23, 42)},
+    "TECH & FUTURE": {"accent": (56, 189, 248), "badge_text": (15, 23, 42)},
     "GOOD NEWS": {"accent": (56, 189, 248), "badge_text": (15, 23, 42)},
     "TRENDING BUZZ": {"accent": (255, 214, 0), "badge_text": (15, 23, 42)},
 }
@@ -97,11 +99,18 @@ HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
 }
 
+REDDIT_HEADERS = {
+    "User-Agent": "linux:starboy-news-engine:v2.1 (by /u/starboy_tn_media)",
+    "Accept": "application/json",
+}
+
 BAD_IMAGE_KEYWORDS = [
     "logo", "default", "placeholder", "icon", "avatar", "sprite",
     "brand", "favicon", "1x1", "pixel", "banner-ad", "gstatic",
     "redditstatic", "redditmedia.com/avatars", "styles.redditmedia",
 ]
+
+REDDIT_IMAGE_CACHE: dict[str, str] = {}
 
 
 # ==============================================================================
@@ -139,22 +148,65 @@ def is_recent_entry(entry) -> bool:
 
 
 # ==============================================================================
-# DIRECT PUBLISHER & BUZZ RSS FETCHING
+# PUBLISHER RSS + REDDIT JSON TREND FETCHING
 # ==============================================================================
-def fetch_feed_entries(url: str) -> feedparser.FeedParserDict:
-    resp = requests.get(url, headers=HEADERS, timeout=12)
-    return feedparser.parse(resp.content)
+def fetch_reddit_trending(subreddits: list[str], seen_links: set, limit: int = 4) -> list:
+    items = []
+    now_ts = datetime.now(timezone.utc).timestamp()
+    for sub in subreddits:
+        url = f"https://www.reddit.com/r/{sub}/hot.json?limit=15"
+        try:
+            resp = requests.get(url, headers=REDDIT_HEADERS, timeout=12)
+            if resp.status_code != 200:
+                print(f"⚠️ Reddit r/{sub} status {resp.status_code}")
+                continue
+            children = resp.json().get("data", {}).get("children", [])
+            for child in children:
+                post = child.get("data", {})
+                if post.get("stickied") or post.get("over_18"):
+                    continue
+                created_utc = post.get("created_utc", 0)
+                if created_utc and ((now_ts - created_utc) / 3600.0) > MAX_ARTICLE_AGE_HOURS:
+                    continue
+                title = html.unescape(post.get("title", "")).strip()
+                permalink = f"https://www.reddit.com{post.get('permalink', '')}".strip()
+                selftext = re.sub(r"\s+", " ", html.unescape(post.get("selftext", ""))).strip()
+                if not title or not permalink or permalink in seen_links:
+                    continue
+                if any(skip in title.lower() for skip in ["weekly", "megathread", "daily discussion", "mod post"]):
+                    continue
+
+                preview_images = post.get("preview", {}).get("images", [])
+                if preview_images:
+                    raw_img_url = html.unescape(preview_images[0].get("source", {}).get("url", ""))
+                    if raw_img_url.startswith("http"):
+                        REDDIT_IMAGE_CACHE[permalink] = raw_img_url
+
+                items.append({
+                    "title": title[:150],
+                    "summary": f"[r/{sub} | {post.get('score', 0)} upvotes] {selftext[:100]}",
+                    "link": permalink,
+                })
+                if len(items) >= limit:
+                    break
+        except Exception as e:
+            print(f"⚠️ Reddit r/{sub} error: {e}")
+        if len(items) >= limit:
+            break
+    return items
 
 
 def fetch_category_candidates(seen_links: set) -> dict:
     collected = {}
+
     for category, urls in RSS_FEEDS.items():
         print(f"🔎 Scanning {category}...")
         items = []
-        limit = 4
+        limit = 5 if category in ("CINEMA_VERIFIED", "TN_POLITICS_VERIFIED") else 4
         for url in urls:
             try:
-                feed = fetch_feed_entries(url)
+                resp = requests.get(url, headers=HEADERS, timeout=12)
+                feed = feedparser.parse(resp.content)
                 for entry in feed.entries[:12]:
                     if not is_recent_entry(entry):
                         continue
@@ -162,8 +214,6 @@ def fetch_category_candidates(seen_links: set) -> dict:
                     title = getattr(entry, "title", "").strip()
                     raw_summary = re.sub(r"<[^>]+>", " ", getattr(entry, "summary", ""))
                     clean_summary = re.sub(r"\s+", " ", raw_summary).strip()
-                    if any(skip in title.lower() for skip in ["weekly thread", "megathread", "daily discussion", "mod post"]):
-                        continue
                     if link and title and link not in seen_links and not any(x["link"] == link for x in items):
                         items.append({
                             "title": title[:150],
@@ -178,38 +228,52 @@ def fetch_category_candidates(seen_links: set) -> dict:
                 break
         if items:
             collected[category] = items
+
+    for buzz_cat, subs in REDDIT_FEEDS.items():
+        print(f"🔥 Scanning Reddit {buzz_cat} ({', '.join(subs)})...")
+        reddit_items = fetch_reddit_trending(subs, seen_links, limit=4)
+        if reddit_items:
+            collected[buzz_cat] = reddit_items
+
     return collected
 
 
 # ==============================================================================
-# AI EDITORIAL GENERATION (70% VERIFIED NEWS + 30% HIGH-ENGAGEMENT BUZZ)
+# AI EDITORIAL GENERATION (40% CINEMA | 30% TN POLITICS | 20% CRICKET | 10% WORLD/TECH)
 # ==============================================================================
 def build_editorial_prompt(candidates_by_cat: dict) -> str:
-    return f"""You are Head Editor for @_.star._.boy.___ (Tamil Nadu & global youth news/culture Instagram).
-Select 6 distinct stories (1 per slot, no duplicate links) and return ONLY valid JSON: {{"drafts": [...]}}.
+    # Alternate slot #5 between extra TN Politics/Buzz (to hit ~30% TN Politics) and India/World/Tech (~10%)
+    include_second_tn_slot = random.random() < 0.5
+    slot_5_instruction = (
+        '5. "TN_BUZZ" (from TN_BUZZ or TN_POLITICS_VERIFIED): Second Tamil Nadu political speech, alliance clash, or trending Chennai/TN youth debate. Use "TN POLITICAL BUZZ" or "TAMIL NADU".'
+        if include_second_tn_slot
+        else '5. "INDIA_WORLD_TECH" (from INDIA_WORLD_TECH): Most shareable Indian/global breaking news, AI/tech milestone, or uplifting story. Use "BREAKING NEWS", "TECH & FUTURE", or "GOOD NEWS".'
+    )
 
-SLOTS TO PICK:
-1. "TN_POLITICS" (from TN_VERIFIED): Strongest Tamil Nadu political story (TVK/Vijay vs DMK/Stalin/Udhayanidhi, ADMK, NTK, BJP speeches, clashes, or state updates).
-2. "TN_BUZZ" (from TN_BUZZ): Hottest trending Tamil Nadu/Chennai youth debate, viral local moment, or political chatter. Use ribbon_tag "TN POLITICAL BUZZ" or "TRENDING BUZZ".
-3. "CINEMA_UPDATE" (from CINEMA_VERIFIED): Official Kollywood / South / global cinema update (first look, trailer, release date, box office). Use ribbon_tag "CINEMA UPDATE".
-4. "CINEMA_BUZZ" (from CINEMA_BUZZ): Hottest Kollywood/South cinema rumor, casting buzz, cryptic social/music post (Yuvan, Anirudh, Vijay, Ajith, Rajini, Suriya), or fan debate. Use ribbon_tag "CINEMA BUZZ" and frame cautiously ("Buzz suggests...", "Fans are debating...").
-5. "SPORTS" (from SPORTS): Best Team India cricket, CSK/IPL, or global sports headline. Use "SPORTS UPDATE" or "SPORTS BUZZ".
-6. "INDIA_WORLD" (from INDIA_WORLD): Best national or global breaking news headline. Use "BREAKING NEWS" or "WORLD BUZZ".
+    return f"""You are Head Editor for @_.star._.boy.___, a Tamil Nadu youth news, Kollywood & cricket Instagram brand built for DM shares, comment debates, and paid brand/movie collaborations.
+Select 5 distinct stories (1 per slot, no duplicate links) matching our exact channel content mix and return ONLY valid JSON: {{"drafts": [...]}}.
+
+SLOTS TO PICK (5 CARDS TOTAL):
+1. "CINEMA_UPDATE" (from CINEMA_VERIFIED): Official Kollywood / South cinema first look, teaser, trailer, song drop, release date, or box office milestone. Never pick obscure non-Indian festival reviews. Use ribbon_tag "CINEMA UPDATE".
+2. "CINEMA_BUZZ" (from CINEMA_BUZZ or CINEMA_VERIFIED): Hottest Kollywood fan discussion, casting rumor, music director buzz (Yuvan, Anirudh, Sai Abhyankkar), or star clash debate. Use ribbon_tag "CINEMA BUZZ" and frame cautiously ("Fans are buzzing...", "Reports suggest...").
+3. "TN_POLITICS" (from TN_POLITICS_VERIFIED or TN_BUZZ): Strongest Tamil Nadu political clash or rally speech (TVK/Vijay vs DMK/Stalin/Udhayanidhi, ADMK, NTK, BJP). Keep tone neutral & balanced so both sides debate in comments without alienating sponsors. Use "TN POLITICS" or "TN POLITICAL BUZZ".
+4. "SPORTS" (from SPORTS): Most emotional/shareable CSK (Dhoni, Ruturaj, Sanju Samson), IPL, or Team India cricket story. Use "SPORTS UPDATE" or "SPORTS BUZZ".
+{slot_5_instruction}
 
 STRICT RULES:
 1. Never use the word "VIRAL" in ribbon_tag.
-2. Verified facts -> "TN POLITICS", "TAMIL NADU", "CINEMA UPDATE", "SPORTS UPDATE", "BREAKING NEWS".
-   Rumors/fan chatter/unconfirmed buzz -> "TN POLITICAL BUZZ", "CINEMA BUZZ", "SPORTS BUZZ", "WORLD BUZZ", "TRENDING BUZZ".
+2. Verified facts -> "CINEMA UPDATE", "TN POLITICS", "TAMIL NADU", "SPORTS UPDATE", "BREAKING NEWS", "TECH & FUTURE", "GOOD NEWS".
+   Rumors/Reddit discussions/unconfirmed buzz -> "CINEMA BUZZ", "TN POLITICAL BUZZ", "SPORTS BUZZ", "WORLD BUZZ", "TRENDING BUZZ".
 3. "source_link": MUST copy the exact non-empty "link" URL from the chosen candidate.
-4. "headline": High-curiosity uppercase 6-11 words.
-5. "subject_name": Visually searchable subject (person, animal, team, or landmark—e.g., "Vijay", "M. K. Stalin", "Yuvan Shankar Raja", "Indian leopard", "Shubman Gill", "Chennai").
-6. "caption": 3 punchy sentences + 1 debate/CTA question + 5 hashtags including #StarBoyNews.
+4. "headline": High-curiosity uppercase 6-11 words (magazine cover style).
+5. "subject_name": Visually searchable single person, team, or place (e.g., "Vijay", "M. K. Stalin", "Yuvan Shankar Raja", "Ajith Kumar", "Rajinikanth", "MS Dhoni", "Shubman Gill", "Chennai").
+6. "caption": 3 punchy sentences + 1 natural debate/tag-a-friend question (NEVER write the label "Question:") + 5 relevant hashtags including #StarBoyNews.
 
 CANDIDATES:
 {json.dumps(candidates_by_cat, ensure_ascii=False)}
 
 JSON SCHEMA:
-{{"drafts": [{{"category": "TN_POLITICS", "source_link": "https://...", "ribbon_tag": "TN POLITICS", "headline": "UPPERCASE HEADLINE", "subject_name": "Vijay", "caption": "Caption + CTA + #hashtags"}}]}}"""
+{{"drafts": [{{"category": "CINEMA_UPDATE", "source_link": "https://...", "ribbon_tag": "CINEMA UPDATE", "headline": "UPPERCASE HEADLINE", "subject_name": "Vijay", "caption": "Caption + natural CTA + #hashtags"}}]}}"""
 
 
 def parse_drafts_json(raw_text: str) -> list:
@@ -255,7 +319,7 @@ def get_available_groq_models() -> list:
 
 def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
     if not candidates_by_cat:
-        return [], "No fresh RSS articles found within the last 36 hours."
+        return [], "No fresh articles found within the last 36 hours."
 
     prompt = build_editorial_prompt(candidates_by_cat)
     errors = []
@@ -269,7 +333,7 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
             )
             for model_name in GEMINI_MODELS:
                 try:
-                    print(f"🤖 Drafting all categories with {model_name}...")
+                    print(f"🤖 Drafting weighted batch with {model_name}...")
                     response = client.models.generate_content(
                         model=model_name,
                         contents=prompt,
@@ -293,7 +357,7 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
         groq_models = get_available_groq_models()
         for groq_model in groq_models:
             try:
-                print(f"⚡ Drafting all categories with Groq ({groq_model})...")
+                print(f"⚡ Drafting weighted batch with Groq ({groq_model})...")
                 resp = requests.post(
                     "https://api.groq.com/openai/v1/chat/completions",
                     headers={
@@ -335,7 +399,7 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
 
 
 # ==============================================================================
-# ACCURATE PHOTO FETCHER (ARTICLE OG:IMAGE -> WIKIPEDIA -> WIKIMEDIA COMMONS)
+# ACCURATE PHOTO FETCHER (REDDIT PREVIEW -> ARTICLE OG:IMAGE -> WIKIPEDIA/COMMONS)
 # ==============================================================================
 SUBJECT_ALIASES = {
     "vijay": "Vijay (actor)",
@@ -362,9 +426,10 @@ SUBJECT_ALIASES = {
     "dhoni": "MS Dhoni",
     "ms dhoni": "MS Dhoni",
     "ruturaj": "Ruturaj Gaikwad",
-    "leopard": "Indian leopard",
-    "tiger": "Bengal tiger",
-    "elephant": "Indian elephant",
+    "sanju samson": "Sanju Samson",
+    "csk": "Chennai Super Kings",
+    "tamil nadu": "Chennai",
+    "kollywood": "Tamil cinema",
 }
 
 
@@ -394,12 +459,22 @@ def download_valid_image(img_url: str, min_w: int = 380, min_h: int = 260) -> Im
 def fetch_article_lead_image(article_url: str) -> Image.Image | None:
     if not article_url or not article_url.startswith("http"):
         return None
+
+    if article_url in REDDIT_IMAGE_CACHE:
+        img = download_valid_image(REDDIT_IMAGE_CACHE[article_url])
+        if img is not None:
+            print("🖼️ Matched Reddit post image!")
+            return img
+
+    if "reddit.com" in article_url:
+        return None
+
     try:
         resp = requests.get(article_url, headers=HEADERS, timeout=12, allow_redirects=True)
         if resp.status_code != 200:
             return None
         final_url = resp.url
-        html = resp.text
+        html_text = resp.text
 
         patterns = [
             r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
@@ -410,7 +485,7 @@ def fetch_article_lead_image(article_url: str) -> Image.Image | None:
             r'"image"\s*:\s*\{\s*"@type"\s*:\s*"ImageObject"\s*,\s*"url"\s*:\s*"(https?://[^"]+)"',
         ]
         for pat in patterns:
-            for match in re.findall(pat, html, re.IGNORECASE):
+            for match in re.findall(pat, html_text, re.IGNORECASE):
                 candidate_url = urljoin(final_url, match.strip())
                 img = download_valid_image(candidate_url)
                 if img is not None:
