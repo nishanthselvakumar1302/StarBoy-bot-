@@ -27,7 +27,7 @@ PENDING_FILE = "pending_batch.json"
 OUTPUT_DIR = "output_cards"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-MAX_ARTICLE_AGE_HOURS = 36  # Only fresh news from the last 36 hours
+MAX_ARTICLE_AGE_HOURS = 36
 
 GEMINI_MODELS = [
     "gemini-4-hydrogen",
@@ -43,17 +43,26 @@ PREFERRED_GROQ_MODELS = [
     "moonshotai/kimi-k2-instruct",
 ]
 
-# 100% DIRECT NEWS PUBLISHER RSS FEEDS (NO GOOGLE NEWS RSS)
+# VERIFIED DIRECT NEWS PUBLISHERS + LIVE KOLLYWOOD & TN BUZZ FEEDS (NO GOOGLE NEWS)
 RSS_FEEDS = {
-    "TN_STATE_AND_POLITICS": [
+    "TN_VERIFIED": [
         "https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss",
         "https://www.thehindu.com/news/cities/chennai/feeder/default.rss",
         "https://timesofindia.indiatimes.com/rssfeeds/2950623.cms",
     ],
-    "CINEMA": [
+    "TN_BUZZ": [
+        "https://www.reddit.com/r/TamilNadu/hot/.rss?limit=10",
+        "https://www.reddit.com/r/Chennai/hot/.rss?limit=10",
+    ],
+    "CINEMA_VERIFIED": [
         "https://www.thehindu.com/entertainment/movies/feeder/default.rss",
         "https://timesofindia.indiatimes.com/rssfeeds/1081479906.cms",
         "https://indianexpress.com/section/entertainment/tamil/feed/",
+    ],
+    "CINEMA_BUZZ": [
+        "https://www.pinkvilla.com/rss/south.xml",
+        "https://www.indiaglitz.com/tamil/rss/news.xml",
+        "https://www.reddit.com/r/kollywood/hot/.rss?limit=12",
     ],
     "SPORTS": [
         "https://www.thehindu.com/sport/feeder/default.rss",
@@ -63,10 +72,6 @@ RSS_FEEDS = {
         "https://www.thehindu.com/news/national/feeder/default.rss",
         "https://www.thehindu.com/news/international/feeder/default.rss",
         "https://feeds.bbci.co.uk/news/world/rss.xml",
-    ],
-    "GOOD_NEWS": [
-        "https://www.thehindu.com/sci-tech/feeder/default.rss",
-        "https://www.thebetterindia.com/feed/",
     ],
 }
 
@@ -95,6 +100,7 @@ HEADERS = {
 BAD_IMAGE_KEYWORDS = [
     "logo", "default", "placeholder", "icon", "avatar", "sprite",
     "brand", "favicon", "1x1", "pixel", "banner-ad", "gstatic",
+    "redditstatic", "redditmedia.com/avatars", "styles.redditmedia",
 ]
 
 
@@ -133,28 +139,36 @@ def is_recent_entry(entry) -> bool:
 
 
 # ==============================================================================
-# DIRECT PUBLISHER RSS FETCHING
+# DIRECT PUBLISHER & BUZZ RSS FETCHING
 # ==============================================================================
+def fetch_feed_entries(url: str) -> feedparser.FeedParserDict:
+    resp = requests.get(url, headers=HEADERS, timeout=12)
+    return feedparser.parse(resp.content)
+
+
 def fetch_category_candidates(seen_links: set) -> dict:
     collected = {}
     for category, urls in RSS_FEEDS.items():
         print(f"🔎 Scanning {category}...")
         items = []
-        limit = 7 if category == "TN_STATE_AND_POLITICS" else 4
+        limit = 4
         for url in urls:
             try:
-                feed = feedparser.parse(url)
-                for entry in feed.entries[:10]:
+                feed = fetch_feed_entries(url)
+                for entry in feed.entries[:12]:
                     if not is_recent_entry(entry):
                         continue
                     link = getattr(entry, "link", "").strip()
                     title = getattr(entry, "title", "").strip()
                     raw_summary = re.sub(r"<[^>]+>", " ", getattr(entry, "summary", ""))
                     clean_summary = re.sub(r"\s+", " ", raw_summary).strip()
+                    # Skip Reddit meta/weekly discussion threads
+                    if any(skip in title.lower() for skip in ["weekly thread", "megathread", "daily discussion", "mod post"]):
+                        continue
                     if link and title and link not in seen_links and not any(x["link"] == link for x in items):
                         items.append({
-                            "title": title[:160],
-                            "summary": clean_summary[:120],
+                            "title": title[:150],
+                            "summary": clean_summary[:110],
                             "link": link,
                         })
                     if len(items) >= limit:
@@ -169,27 +183,27 @@ def fetch_category_candidates(seen_links: set) -> dict:
 
 
 # ==============================================================================
-# AI EDITORIAL GENERATION (GEMINI + COMPACT GROQ FREE-TIER CHAT MODELS)
+# AI EDITORIAL GENERATION (70% VERIFIED NEWS + 30% HIGH-ENGAGEMENT BUZZ)
 # ==============================================================================
 def build_editorial_prompt(candidates_by_cat: dict) -> str:
-    return f"""You are Head Editor for @_.star._.boy.___ (Tamil Nadu & global youth news/culture Instagram).
-Select 6 distinct stories from today's direct news feeds and return ONLY valid JSON: {{"drafts": [...]}}.
+    return f"""You are Head Editor for @_.star._.boy.___ (Tamil Nadu & global youth news/culture Instagram built for high shares, comments & brand collaborations).
+Select 6 distinct stories (1 per slot, no duplicate links) and return ONLY valid JSON: {{"drafts": [...]}}.
 
-SLOTS TO PICK (6 TOTAL, NO DUPLICATE LINKS):
-1. "TN_POLITICS" (from TN_STATE_AND_POLITICS): Best Tamil Nadu political story (TVK/Vijay vs DMK/Stalin/Udhayanidhi, ADMK, NTK, BJP speeches, rallies, or political debate).
-2. "TAMIL_NADU" (from TN_STATE_AND_POLITICS): Best non-political Chennai / Tamil Nadu state update, civic news, weather, or trending incident.
-3. "CINEMA" (from CINEMA): Best Kollywood / Indian / global cinema update (first look, trailer, release, box office, or celebrity buzz).
-4. "SPORTS" (from SPORTS): Best Team India cricket, IPL/CSK, or global sports update.
-5. "INDIA_WORLD" (from INDIA_WORLD): Best national or global breaking news story.
-6. "GOOD_NEWS" (from GOOD_NEWS): Best uplifting science, space, or positive story.
+SLOTS TO PICK:
+1. "TN_POLITICS" (from TN_VERIFIED): Strongest Tamil Nadu political story (TVK/Vijay vs DMK/Stalin/Udhayanidhi, ADMK, NTK, BJP speeches, clashes, or state updates).
+2. "TN_BUZZ" (from TN_BUZZ): Hottest trending Tamil Nadu/Chennai youth debate, viral local moment, or political chatter. Use ribbon_tag "TN POLITICAL BUZZ" or "TRENDING BUZZ".
+3. "CINEMA_UPDATE" (from CINEMA_VERIFIED): Official Kollywood / South / global cinema update (first look, trailer, release date, box office). Use ribbon_tag "CINEMA UPDATE".
+4. "CINEMA_BUZZ" (from CINEMA_BUZZ): Hottest Kollywood/South cinema rumor, casting buzz, cryptic social/music post (Yuvan, Anirudh, Vijay, Ajith, Rajini, Suriya), or fan debate. Use ribbon_tag "CINEMA BUZZ" and frame cautiously ("Buzz suggests...", "Fans are debating...").
+5. "SPORTS" (from SPORTS): Best Team India cricket, CSK/IPL, or global sports headline. Use "SPORTS UPDATE" or "SPORTS BUZZ".
+6. "INDIA_WORLD" (from INDIA_WORLD): Best national or global breaking news headline. Use "BREAKING NEWS" or "WORLD BUZZ".
 
-RULES:
-1. Never use "VIRAL" in ribbon_tag.
-2. Confirmed facts -> "TN POLITICS", "TAMIL NADU", "CINEMA UPDATE", "SPORTS UPDATE", "BREAKING NEWS", or "GOOD NEWS".
-   Rumors/unconfirmed chatter -> "TN POLITICAL BUZZ", "CINEMA BUZZ", "SPORTS BUZZ", "WORLD BUZZ", or "TRENDING BUZZ" with cautious wording ("Reports suggest...").
-3. "headline": Uppercase 6-11 words.
-4. "subject_name": Single most famous person, team, or city in the story (e.g., "Vijay", "Udhayanidhi Stalin", "M. K. Stalin", "Ajith Kumar", "Shubman Gill", "Chennai").
-5. "caption": 3 concise sentences + 1 CTA question + 5 hashtags including #StarBoyNews.
+STRICT RULES:
+1. Never use the word "VIRAL" in ribbon_tag.
+2. Verified facts -> "TN POLITICS", "TAMIL NADU", "CINEMA UPDATE", "SPORTS UPDATE", "BREAKING NEWS".
+   Rumors/fan chatter/unconfirmed buzz -> "TN POLITICAL BUZZ", "CINEMA BUZZ", "SPORTS BUZZ", "WORLD BUZZ", "TRENDING BUZZ".
+3. "headline": High-curiosity uppercase 6-11 words (magazine cover style, never dry).
+4. "subject_name": Single most famous person, team, or place in the story (e.g., "Vijay", "Udhayanidhi Stalin", "M. K. Stalin", "Yuvan Shankar Raja", "Ajith Kumar", "Rajinikanth", "Shubman Gill", "Chennai").
+5. "caption": 3 punchy sentences + 1 debate/CTA question to drive comments + 5 hashtags including #StarBoyNews.
 6. Preserve exact "source_link" from the chosen candidate.
 
 CANDIDATES:
@@ -261,7 +275,7 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
                         model=model_name,
                         contents=prompt,
                         config=types.GenerateContentConfig(
-                            temperature=0.4,
+                            temperature=0.45,
                             response_mime_type="application/json",
                         ),
                     )
@@ -288,7 +302,7 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
                     },
                     json={
                         "model": groq_model,
-                        "temperature": 0.4,
+                        "temperature": 0.45,
                         "max_tokens": 1800,
                         "response_format": {"type": "json_object"},
                         "messages": [
@@ -321,12 +335,13 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
 
 
 # ==============================================================================
-# ACCURATE PHOTO FETCHER (DIRECT PUBLISHER OG:IMAGE -> WIKIPEDIA -> COMMONS)
+# ACCURATE PHOTO FETCHER (ARTICLE OG:IMAGE -> WIKIPEDIA -> WIKIMEDIA COMMONS)
 # ==============================================================================
 SUBJECT_ALIASES = {
     "vijay": "Vijay (actor)",
     "cm vijay": "Vijay (actor)",
     "thalapathy vijay": "Vijay (actor)",
+    "tvk vijay": "Vijay (actor)",
     "stalin": "M. K. Stalin",
     "mk stalin": "M. K. Stalin",
     "udhayanidhi": "Udhayanidhi Stalin",
@@ -340,6 +355,13 @@ SUBJECT_ALIASES = {
     "suriya": "Suriya",
     "yuvan": "Yuvan Shankar Raja",
     "anirudh": "Anirudh Ravichander",
+    "dhanush": "Dhanush",
+    "sivakarthikeyan": "Sivakarthikeyan",
+    "kamal": "Kamal Haasan",
+    "kamal haasan": "Kamal Haasan",
+    "dhoni": "MS Dhoni",
+    "ms dhoni": "MS Dhoni",
+    "ruturaj": "Ruturaj Gaikwad",
 }
 
 
