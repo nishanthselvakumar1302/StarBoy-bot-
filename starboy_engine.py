@@ -12,7 +12,7 @@ from urllib.parse import quote, urljoin
 
 import feedparser
 import requests
-from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageFilter
+from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageStat
 from google import genai
 from google.genai import types
 
@@ -32,6 +32,10 @@ os.makedirs(OUTPUT_DIR, exist_ok=True)
 MAX_ARTICLE_AGE_HOURS = 48
 CARDS_PER_CATEGORY = 5
 
+# 1080x1080 Square Magazine Cover eliminates wide-banner face cropping & ugly blur bars
+CARD_WIDTH = 1080
+CARD_HEIGHT = 1080
+
 GEMINI_MODELS = [
     "gemini-4-hydrogen",
     "gemini-3.5-flash-lite",
@@ -45,7 +49,7 @@ PREFERRED_GROQ_MODELS = [
     "moonshotai/kimi-k2-instruct",
 ]
 
-# 4 CORE CONTENT PILLARS (5 CARDS GENERATED PER PILLAR = 20 CARDS PER RUN)
+# 4 CORE CONTENT PILLARS (5 CARDS PER PILLAR = 20 CARDS PER RUN)
 CATEGORY_CONFIG = {
     "CINEMA": {
         "label": "Kollywood & Cinema",
@@ -143,7 +147,7 @@ HEADERS = {
 }
 
 REDDIT_HEADERS = {
-    "User-Agent": "linux:starboy-news-engine:v3.0 (by /u/starboy_tn_media)",
+    "User-Agent": "linux:starboy-news-engine:v3.2 (by /u/starboy_tn_media)",
     "Accept": "application/json",
 }
 
@@ -215,7 +219,7 @@ def extract_rss_entry_image(entry, base_url: str) -> str:
 
 
 # ==============================================================================
-# PUBLISHER RSS + REDDIT JSON TREND FETCHING (DEEPER POOL FOR 5 CARDS/CATEGORY)
+# PUBLISHER RSS + REDDIT JSON TREND FETCHING
 # ==============================================================================
 def fetch_reddit_trending(subreddits: list[str], bucket_name: str, seen_links: set, limit: int = 5) -> list:
     items = []
@@ -307,11 +311,11 @@ def fetch_candidates_for_category(cat_key: str, cfg: dict, seen_links: set) -> l
 
 
 # ==============================================================================
-# PER-CATEGORY AI EDITORIAL GENERATION (5 CARDS PER CATEGORY, ZERO TRUNCATION)
+# PER-CATEGORY AI EDITORIAL GENERATION (HIGH-SHARE GROWTH CAPTIONS)
 # ==============================================================================
 def build_category_prompt(cat_key: str, cfg: dict, candidates: list, count: int = CARDS_PER_CATEGORY) -> str:
     allowed_str = ", ".join(f'"{t}"' for t in cfg["allowed_tags"])
-    return f"""You are Head Editor for @_.star._.boy.___ (a high-engagement Tamil Nadu youth news, Kollywood & cricket Instagram brand).
+    return f"""You are Head Editor for @_.star._.boy.___ (a fast-growing Tamil Nadu youth news, Kollywood & cricket Instagram brand).
 From the candidates below in category **{cfg['label']}**, select up to **{count} distinct stories** (never repeat a link) and return ONLY valid JSON: {{"drafts": [...]}}.
 
 CATEGORY INSTRUCTION:
@@ -321,16 +325,16 @@ STRICT RULES:
 1. Allowed `ribbon_tag` values ONLY: {allowed_str}. Never use the word "VIRAL".
 2. FACTUAL GROUNDING: Stick strictly to the facts, names, and locations in each candidate's title and summary. Never invent cities or details not present in the source.
 3. "source_link": Copy the exact non-empty "link" URL from the chosen candidate.
-4. "headline": High-curiosity uppercase 6-11 words (magazine cover style).
+4. "headline": High-curiosity uppercase 6-10 words (crisp magazine cover style).
 5. "subject_name": Single famous person's full name in the story (e.g., "Vijay", "M. K. Stalin", "Yuvan Shankar Raja", "Ajith Kumar", "Rajinikanth", "Shreyas Iyer", "MS Dhoni").
 6. "ai_visual_scene": Dramatic, text-free cinematic scene description (10-15 words) used only if no real photo exists.
-7. "caption": 3 punchy sentences + 1 natural debate question (NEVER write the label "Question:") + 5 relevant hashtags including #StarBoyNews.
+7. "caption": 2 punchy hook sentences + 1 natural debate/tag-a-friend question + short follow line ("Follow @_.star._.boy.___ for daily TN & Cinema alerts ⚡") + 5 hashtags including #StarBoyNews.
 
 CANDIDATES:
 {json.dumps(candidates, ensure_ascii=False)}
 
 JSON SCHEMA:
-{{"drafts": [{{"category": "{cat_key}", "source_link": "https://...", "ribbon_tag": "{cfg['default_tag']}", "headline": "UPPERCASE HEADLINE", "subject_name": "Name", "ai_visual_scene": "Cinematic editorial background description", "caption": "Caption + natural CTA + #hashtags"}}]}}"""
+{{"drafts": [{{"category": "{cat_key}", "source_link": "https://...", "ribbon_tag": "{cfg['default_tag']}", "headline": "UPPERCASE HEADLINE", "subject_name": "Name", "ai_visual_scene": "Cinematic editorial background description", "caption": "Caption + CTA + #hashtags"}}]}}"""
 
 
 def parse_drafts_json(raw_text: str) -> list:
@@ -658,7 +662,7 @@ def generate_ai_editorial_cover(ai_scene: str, category: str) -> Image.Image | N
         f"no text, no letters, no watermark, 8k magazine editorial photography"
     )
     seed = random.randint(1000, 999999)
-    url = f"https://image.pollinations.ai/prompt/{quote(full_prompt)}?width=1080&height=1350&nologo=true&seed={seed}"
+    url = f"https://image.pollinations.ai/prompt/{quote(full_prompt)}?width={CARD_WIDTH}&height={CARD_HEIGHT}&nologo=true&seed={seed}"
     try:
         print(f"🎨 Generating AI editorial cover ({base_scene[:55]}...)...")
         resp = requests.get(url, headers=HEADERS, timeout=30)
@@ -693,7 +697,7 @@ def get_cover_photo(draft: dict) -> Image.Image | None:
 
 
 # ==============================================================================
-# 1080x1350 PORTRAIT CARD RENDERER (WITH WIDE SPLIT-BANNER FACE PROTECTION)
+# CRISP 1080x1080 EDGE-TO-EDGE MAGAZINE COVER RENDERER (NO BLUR PADDING)
 # ==============================================================================
 def load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     font_candidates = [
@@ -711,52 +715,43 @@ def load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
-def fit_cover_top_biased(img: Image.Image, target_w: int = 1080, target_h: int = 1350) -> Image.Image:
+def fit_cover_crisp_edge_to_edge(img: Image.Image, target_w: int = CARD_WIDTH, target_h: int = CARD_HEIGHT) -> Image.Image:
+    """
+    Fills the entire 1080x1080 frame with a crisp, unblurred photograph using
+    detail-weighted horizontal alignment and top-biased vertical framing so faces stay intact.
+    """
     src_ratio = img.width / img.height
     dst_ratio = target_w / target_h
-
-    if src_ratio >= 1.35:
-        bg_h = target_h
-        bg_w = int(target_h * src_ratio)
-        bg = img.resize((bg_w, bg_h), Image.Resampling.LANCZOS)
-        left = (bg_w - target_w) // 2
-        bg = bg.crop((left, 0, left + target_w, target_h))
-        bg = bg.filter(ImageFilter.GaussianBlur(radius=28))
-        bg = ImageEnhance.Brightness(bg).enhance(0.45)
-
-        fg_w = target_w
-        fg_h = int(target_w / src_ratio)
-        fg = img.resize((fg_w, fg_h), Image.Resampling.LANCZOS).convert("RGBA")
-
-        alpha_mask = Image.new("L", (fg_w, fg_h), 255)
-        m_draw = ImageDraw.Draw(alpha_mask)
-        feather_start = int(fg_h * 0.72)
-        for y in range(feather_start, fg_h):
-            fade = int(255 * (1.0 - (y - feather_start) / (fg_h - feather_start)))
-            m_draw.line([(0, y), (fg_w, y)], fill=max(0, fade))
-        fg.putalpha(alpha_mask)
-
-        canvas = bg.convert("RGBA")
-        top_offset = max(0, int((target_h * 0.56 - fg_h) * 0.35))
-        canvas.paste(fg, (0, top_offset), fg)
-        return canvas.convert("RGB")
 
     if src_ratio > dst_ratio:
         new_h = target_h
         new_w = int(target_h * src_ratio)
         resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        left = (new_w - target_w) // 2
-        return resized.crop((left, 0, left + target_w, target_h))
+        excess_w = new_w - target_w
+        if excess_w <= 4:
+            return resized.crop((0, 0, target_w, target_h))
+
+        # Pick left, center, or right crop window with highest visual detail (keeps off-center faces in frame)
+        best_left = excess_w // 2
+        best_score = -1.0
+        for candidate_left in (0, excess_w // 2, excess_w):
+            crop_box = resized.crop((candidate_left, 0, candidate_left + target_w, int(target_h * 0.65)))
+            stat = ImageStat.Stat(crop_box.convert("L"))
+            score = stat.stddev[0]
+            if score > best_score:
+                best_score = score
+                best_left = candidate_left
+        return resized.crop((best_left, 0, best_left + target_w, target_h))
     else:
         new_w = target_w
         new_h = int(target_w / src_ratio)
         resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        top = int((new_h - target_h) * 0.12)
+        top = int((new_h - target_h) * 0.12)  # Top-biased so heads/faces aren't clipped
         return resized.crop((0, top, target_w, top + target_h))
 
 
 def render_news_card(draft: dict, index: int) -> str | None:
-    W, H = 1080, 1350
+    W, H = CARD_WIDTH, CARD_HEIGHT
     ribbon_tag = draft.get("ribbon_tag", "BREAKING NEWS").upper().strip()
     headline = draft.get("headline", "").upper().strip()
     source_link = draft.get("source_link", "").strip()
@@ -774,41 +769,42 @@ def render_news_card(draft: dict, index: int) -> str | None:
     accent = palette["accent"]
     badge_text_color = palette["badge_text"]
 
-    # 1. Background cover photo
-    canvas = fit_cover_top_biased(raw_photo, W, H)
-    canvas = ImageEnhance.Contrast(canvas).enhance(1.08)
+    # 1. Crisp edge-to-edge cover photo
+    canvas = fit_cover_crisp_edge_to_edge(raw_photo, W, H)
+    canvas = ImageEnhance.Contrast(canvas).enhance(1.10)
+    canvas = ImageEnhance.Sharpness(canvas).enhance(1.08)
 
-    # 2. Smooth bottom black gradient fade
+    # 2. Smooth bottom dark gradient vignette (keeps upper 52% crystal clear)
     gradient = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     g_draw = ImageDraw.Draw(gradient)
-    fade_start = int(H * 0.38)
+    fade_start = int(H * 0.44)
     for y in range(fade_start, H):
         progress = (y - fade_start) / (H - fade_start)
-        alpha = int(min(248, (progress ** 1.55) * 255))
+        alpha = int(min(248, (progress ** 1.45) * 255))
         g_draw.line([(0, y), (W, y)], fill=(8, 10, 16, alpha))
 
     canvas = Image.alpha_composite(canvas.convert("RGBA"), gradient)
     draw = ImageDraw.Draw(canvas)
 
     # 3. Fonts
-    tag_font = load_font(30)
-    headline_font = load_font(58)
-    meta_font = load_font(26)
+    tag_font = load_font(28)
+    headline_font = load_font(52)
+    meta_font = load_font(24)
 
     # 4. Wrap headline lines & compute bottom layout
-    wrapped_lines = textwrap.wrap(headline, width=24)[:4]
-    line_height = 70
+    wrapped_lines = textwrap.wrap(headline, width=26)[:4]
+    line_height = 62
     block_height = len(wrapped_lines) * line_height
-    bottom_margin = 115
+    bottom_margin = 98
     headline_top = H - bottom_margin - block_height
 
     # 5. Slanted ribbon tag above headline
     tag_bbox = draw.textbbox((0, 0), ribbon_tag, font=tag_font)
-    tag_w = (tag_bbox[2] - tag_bbox[0]) + 48
-    tag_h = 52
-    ribbon_x = 68
-    ribbon_y = headline_top - tag_h - 26
-    slant = 16
+    tag_w = (tag_bbox[2] - tag_bbox[0]) + 44
+    tag_h = 48
+    ribbon_x = 60
+    ribbon_y = headline_top - tag_h - 22
+    slant = 15
 
     ribbon_poly = [
         (ribbon_x + slant, ribbon_y),
@@ -817,27 +813,27 @@ def render_news_card(draft: dict, index: int) -> str | None:
         (ribbon_x, ribbon_y + tag_h),
     ]
     draw.polygon(ribbon_poly, fill=accent)
-    draw.text((ribbon_x + 26, ribbon_y + 10), ribbon_tag, font=tag_font, fill=badge_text_color)
+    draw.text((ribbon_x + 24, ribbon_y + 9), ribbon_tag, font=tag_font, fill=badge_text_color)
 
     # 6. Vertical accent bar + headline text
-    bar_x = 68
-    draw.rectangle([bar_x, headline_top + 6, bar_x + 10, headline_top + block_height - 6], fill=accent)
+    bar_x = 60
+    draw.rectangle([bar_x, headline_top + 6, bar_x + 9, headline_top + block_height - 6], fill=accent)
 
     curr_y = headline_top
     for line in wrapped_lines:
-        draw.text((bar_x + 28, curr_y), line, font=headline_font, fill=(255, 255, 255))
+        draw.text((bar_x + 26, curr_y), line, font=headline_font, fill=(255, 255, 255))
         curr_y += line_height
 
     # 7. Footer bar: DD/MM/YYYY date stamp & @_.star._.boy.___ handle
-    footer_y = H - 72
-    draw.line([(68, footer_y - 16), (W - 68, footer_y - 16)], fill=(255, 255, 255, 65), width=2)
+    footer_y = H - 62
+    draw.line([(60, footer_y - 14), (W - 60, footer_y - 14)], fill=(255, 255, 255, 70), width=2)
     date_str = datetime.now().strftime("%d/%m/%Y")
-    draw.text((68, footer_y), date_str, font=meta_font, fill=accent)
+    draw.text((60, footer_y), date_str, font=meta_font, fill=accent)
 
     handle = "@_.star._.boy.___"
     h_bbox = draw.textbbox((0, 0), handle, font=meta_font)
     h_w = h_bbox[2] - h_bbox[0]
-    draw.text((W - 68 - h_w, footer_y), handle, font=meta_font, fill=(226, 232, 240))
+    draw.text((W - 60 - h_w, footer_y), handle, font=meta_font, fill=(226, 232, 240))
 
     out_path = os.path.join(OUTPUT_DIR, f"starboy_card_{index}.png")
     canvas.convert("RGB").save(out_path, "PNG", optimize=True)
@@ -933,7 +929,6 @@ def main():
                 batch_records.append({"index": next_idx, **draft})
             time.sleep(2.0)
 
-        # Brief pause between category LLM calls to stay within free-tier TPM limits
         time.sleep(2.5)
 
     with open(PENDING_FILE, "w", encoding="utf-8") as f:
