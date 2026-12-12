@@ -30,8 +30,8 @@ PENDING_FILE = "pending_batch.json"
 OUTPUT_DIR = "output_cards"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-MAX_ARTICLE_AGE_HOURS = 28  # Tighter 28-hour window so only today's active trends appear
-CARDS_PER_CATEGORY = 4      # Top 4 genuinely trending cards per pillar (up to 16/run)
+MAX_ARTICLE_AGE_HOURS = 30
+CARDS_PER_CATEGORY = 4
 
 CARD_WIDTH = 1080
 CARD_HEIGHT = 1080
@@ -49,51 +49,60 @@ PREFERRED_GROQ_MODELS = [
     "moonshotai/kimi-k2-instruct",
 ]
 
-# High-velocity Tamil buzzwords & entities that signal real audience interest
+# High-velocity Kollywood, TN Politics & Cricket keywords for trend ranking
 TREND_BOOST_KEYWORDS = {
+    # Kollywood Stars, Directors & Music Directors
+    "rajinikanth", "thalaivar", "kamal", "kamalhaasan", "vijay", "thalapathy",
+    "ajith", "suriya", "suriya 49", "s49", "dhanush", "sivakarthikeyan", "str",
+    "simbu", "karthi", "vikram", "jayam ravi", "ravi mohan", "vijay sethupathi",
+    "anirudh", "yuvan", "ar rahman", "sai abhyankkar", "gv prakash", "adhi",
+    "lokesh", "nelson", "atlee", "vetrimaaran", "arun matheswaran", "premkumar",
+    "sandeep reddy vanga", "rj balaji", "santhanam", "nayanthara", "trisha",
+    "sreeleela", "samantha", "sai pallavi", "dharman", "arasan", "coolie",
+    "jana nayagan", "good bad ugly", "karuppu", "raaka", "96 part 2",
+    "teaser", "trailer", "first look", "poster", "audio launch", "cameo",
+    "tweet", "posted", "shares", "confirms", "reveals", "sets of",
     # Tamil Nadu Politics & Viral Figures
-    "vijay", "tvk", "stalin", "dmk", "udhayanidhi", "edappadi", "admk", "aiadmk",
-    "seeman", "ntk", "annamalai", "bjp", "chennai", "tamil nadu", "coimbatore",
-    "madurai", "tasmac", "neet", "governor", "assembly", "election", "protest",
-    # Kollywood & South Cinema
-    "rajinikanth", "ajith", "suriya", "dhanush", "sivakarthikeyan", "kamal",
-    "anirudh", "yuvan", "lokesh", "nelson", "atlee", "vetrimaaran", "nayanthara",
-    "trisha", "samantha", "teaser", "trailer", "first look", "box office", "collection",
-    "ott", "netflix", "prime video", "leo", "coolie", "jana nayagan", "good bad ugly",
-    "suriya 49", "release date", "audio launch", "leaked", "rumour", "buzz",
+    "tvk", "stalin", "dmk", "udhayanidhi", "edappadi", "admk", "aiadmk",
+    "seeman", "ntk", "annamalai", "bjp", "chennai", "tamil nadu", "vandalur",
+    "holiday", "bail", "governor", "assembly", "election",
     # Cricket & CSK
     "dhoni", "csk", "ruturaj", "sanju samson", "kohli", "rohit", "shubman",
-    "ishan kishan", "shreyas", "bumrah", "hardik", "ipl", "auction", "world cup",
-    "india vs", "ind vs", "century", "hat-trick", "final",
+    "ishan kishan", "shreyas", "siraj", "bumrah", "hardik", "ipl", "chepauk",
+    "world cup", "ind vs", "india vs",
 }
 
-# 4 CORE CONTENT PILLARS WITH RSS + YOUTUBE TRAILER RADAR + REDDIT VELOCITY
+# 4 CORE CONTENT PILLARS (DEDICATED KOLLYWOOD TRADE FEEDS + REDDIT + NEWS)
 CATEGORY_CONFIG = {
     "CINEMA": {
-        "label": "Kollywood & Cinema Trends",
+        "label": "Kollywood & South Cinema Buzz",
         "rss": [
-            "https://indianexpress.com/section/entertainment/tamil/feed/",
-            "https://www.pinkvilla.com/rss/south.xml",
+            "https://www.cinemaexpress.com/feed",
+            "https://www.behindwoods.com/rss/tamil-movies-cinema-news.xml",
             "https://www.indiaglitz.com/tamil/rss/news.xml",
-            "https://timesofindia.indiatimes.com/rssfeeds/1081479906.cms",
-            # Official Tamil Cinema Music/Studio YouTube Feeds (Teasers, Trailers & Hit Songs)
+            "https://www.galatta.com/rss/tamil-cinema-news.xml",
+            "https://www.pinkvilla.com/rss/south.xml",
+            "https://www.123telugu.com/feed",
+            "https://indianexpress.com/section/entertainment/tamil/feed/",
+            # Official Tamil Cinema Music/Studio YouTube Feeds
             "https://www.youtube.com/feeds/videos.xml?channel_id=UCn4rEMqKtwBQ6-oEwbd4PcA",  # Think Music India
             "https://www.youtube.com/feeds/videos.xml?channel_id=UC4zWG9LccdWGUlF77LZ8toA",  # Sony Music South
             "https://www.youtube.com/feeds/videos.xml?channel_id=UCBnxEdpoZhmSCGU1Qz_2cQA",  # Sun TV
         ],
         "reddit": ["kollywood"],
         "default_tag": "CINEMA UPDATE",
-        "allowed_tags": ["CINEMA UPDATE", "CINEMA BUZZ"],
+        "allowed_tags": ["CINEMA UPDATE", "CINEMA BUZZ", "OFFICIAL"],
         "editorial_rule": (
-            "Select ONLY blockbuster Kollywood, South Indian, or major pan-India trending cinema stories "
-            "(star announcements, teasers, trailers, box office records, viral social posts, or major casting buzz). "
-            "REJECT minor TV serial news, obscure indie reviews, or boring press releases. "
-            "Use 'CINEMA UPDATE' for confirmed news and 'CINEMA BUZZ' for rumors/Reddit fan debates."
+            "Write like @chennaiist! Pick ONLY viral Kollywood & South Cinema updates that fans share immediately: "
+            "1) Direct quotes from actors/directors/music directors at audio launches or interviews (include '- Speaker Name' in quote_author), "
+            "2) Official first-look posters, title announcements, cameo confirmations, or X/Instagram posts by stars (e.g., Anirudh, Yuvan, Suriya, Rajini, Kamal, SK, STR), "
+            "3) Shooting-spot photos or box-office/clash buzz. "
+            "NEVER pick boring festival film reviews, generic Bollywood gossip, or TV serial news!"
         ),
-        "ai_scene": "Dramatic cinema premiere stage with golden spotlights and film camera lens flare, dark moody background, photorealistic magazine cover",
+        "ai_scene": "Dramatic Kollywood cinema premiere stage with golden spotlights and camera lens flare, dark moody obsidian background, photorealistic",
     },
     "TAMIL_NADU": {
-        "label": "Tamil Nadu Politics & Viral Trends",
+        "label": "Tamil Nadu Politics & City Trends",
         "rss": [
             "https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss",
             "https://www.thehindu.com/news/cities/chennai/feeder/default.rss",
@@ -103,10 +112,9 @@ CATEGORY_CONFIG = {
         "default_tag": "TN POLITICS",
         "allowed_tags": ["TN POLITICS", "TN POLITICAL BUZZ", "TAMIL NADU", "TRENDING BUZZ"],
         "editorial_rule": (
-            "Select ONLY high-heat Tamil Nadu political clashes (TVK/Vijay vs DMK/Stalin/Udhayanidhi, ADMK, NTK, BJP), "
-            "viral speeches, major Chennai/TN breaking events, or trending Reddit debates. "
-            "REJECT routine government tenders, minor district meetings, or dry administrative circulars. "
-            "Keep political tone balanced so both sides debate in comments."
+            "Pick ONLY high-impact Tamil Nadu news that affects daily life or sparks youth debate: "
+            "school/college rain or wildlife holidays, court orders, major political clashes/speeches (TVK/Vijay, DMK/Stalin/Udhayanidhi, ADMK, NTK, BJP), "
+            "or viral Chennai/TN trending incidents. Skip dry tenders or routine meetings."
         ),
         "ai_scene": "Chennai iconic skyline and public rally stage under dramatic evening sky with warm golden light, photorealistic editorial photography",
     },
@@ -121,8 +129,8 @@ CATEGORY_CONFIG = {
         "default_tag": "SPORTS UPDATE",
         "allowed_tags": ["SPORTS UPDATE", "SPORTS BUZZ"],
         "editorial_rule": (
-            "Select ONLY high-emotion cricket & sports trends (Team India, Rohit, Kohli, Gill, Ishan Kishan, CSK, Dhoni, Ruturaj, IPL, major upsets/records). "
-            "REJECT minor domestic matches or low-interest foreign league fixtures unless a major record happened."
+            "Pick ONLY viral cricket & sports stories: player quotes (with '- Player Name' in quote_author), "
+            "CSK/Dhoni/Ruturaj/Sanju Samson buzz, Team India (Rohit, Kohli, Gill, Ishan Kishan, Siraj, Bumrah) moments, or major match records."
         ),
         "ai_scene": "Packed cricket stadium under intense night floodlights with golden stadium haze, photorealistic sports magazine photography",
     },
@@ -138,14 +146,14 @@ CATEGORY_CONFIG = {
         "default_tag": "BREAKING NEWS",
         "allowed_tags": ["BREAKING NEWS", "WORLD BUZZ", "TECH & FUTURE", "GOOD NEWS"],
         "editorial_rule": (
-            "Select ONLY viral national headlines, major global breaking events, AI/tech breakthroughs, or inspiring stories that young Indians actually share. "
-            "REJECT dry diplomatic protocol or routine parliament schedules."
+            "Pick ONLY viral national announcements, big infrastructure/tech milestones, or global breaking news young Indians share."
         ),
         "ai_scene": "Futuristic glowing digital globe and modern metropolitan skyline at night, dark obsidian and gold accents, photorealistic",
     },
 }
 
 THEME_PALETTES = {
+    "OFFICIAL": {"accent": (255, 214, 0), "badge_text": (15, 23, 42)},
     "CINEMA UPDATE": {"accent": (255, 214, 0), "badge_text": (15, 23, 42)},
     "CINEMA BUZZ": {"accent": (255, 179, 0), "badge_text": (15, 23, 42)},
     "TN POLITICS": {"accent": (255, 214, 0), "badge_text": (15, 23, 42)},
@@ -171,7 +179,7 @@ HEADERS = {
 }
 
 REDDIT_HEADERS = {
-    "User-Agent": "linux:starboy-news-engine:v4.0 (by /u/starboy_tn_media)",
+    "User-Agent": "linux:starboy-news-engine:v5.0 (by /u/starboy_tn_media)",
     "Accept": "application/json",
 }
 
@@ -209,17 +217,16 @@ def save_history(seen_links: set) -> None:
 def get_entry_age_hours(entry) -> float:
     published_struct = getattr(entry, "published_parsed", None) or getattr(entry, "updated_parsed", None)
     if not published_struct:
-        return 12.0
+        return 10.0
     try:
         pub_ts = calendar.timegm(published_struct)
         now_ts = datetime.now(timezone.utc).timestamp()
         return max(0.0, (now_ts - pub_ts) / 3600.0)
     except Exception:
-        return 12.0
+        return 10.0
 
 
 def extract_rss_entry_image(entry, base_url: str) -> str:
-    # YouTube RSS feeds use media:thumbnail with 480x360 or maxresdefault
     if "youtube.com/watch" in base_url:
         vid_match = re.search(r"v=([A-Za-z0-9_-]{11})", base_url)
         if vid_match:
@@ -251,28 +258,28 @@ def extract_rss_entry_image(entry, base_url: str) -> str:
 # VIRALITY SCORING & TREND RANKING ENGINE
 # ==============================================================================
 def score_trend_velocity(item: dict, cross_source_tokens: Counter) -> float:
-    """Ranks stories by real audience interest: Reddit engagement, keyword heat, cross-source buzz & recency."""
     title_lower = item["title"].lower()
     score = item.get("base_engagement", 0.0)
 
-    # 1. Boost high-interest Tamil Nadu / Kollywood / Cricket entities
     for kw in TREND_BOOST_KEYWORDS:
         if kw in title_lower:
-            score += 25.0
+            score += 28.0
 
-    # 2. Cross-source consensus boost (if multiple feeds cover the same topic right now)
+    # Extra boost for direct quote headlines (e.g. 'Actor X says...', 'Director Y reveals...')
+    if any(q in title_lower for q in ["'", "\"", "says", "reveals", "confirms", "opens up", "shares"]):
+        score += 18.0
+
     words = set(re.findall(r"\b[a-z]{4,}\b", title_lower))
     for w in words:
         if cross_source_tokens[w] >= 2:
             score += 18.0 * (cross_source_tokens[w] - 1)
 
-    # 3. Freshness boost (newer stories rank higher)
-    age_hours = item.get("age_hours", 12.0)
+    age_hours = item.get("age_hours", 10.0)
     score += max(0.0, (MAX_ARTICLE_AGE_HOURS - age_hours) * 1.5)
     return score
 
 
-def fetch_reddit_trending(subreddits: list[str], bucket_name: str, seen_links: set, limit: int = 6) -> list:
+def fetch_reddit_trending(subreddits: list[str], bucket_name: str, seen_links: set, limit: int = 7) -> list:
     items = []
     now_ts = datetime.now(timezone.utc).timestamp()
     for sub in subreddits:
@@ -288,14 +295,13 @@ def fetch_reddit_trending(subreddits: list[str], bucket_name: str, seen_links: s
                 if post.get("stickied") or post.get("over_18"):
                     continue
                 created_utc = post.get("created_utc", 0)
-                age_hours = ((now_ts - created_utc) / 3600.0) if created_utc else 12.0
+                age_hours = ((now_ts - created_utc) / 3600.0) if created_utc else 10.0
                 if age_hours > MAX_ARTICLE_AGE_HOURS:
                     continue
 
                 upvotes = post.get("score", 0)
                 comments = post.get("num_comments", 0)
-                # Filter out low-engagement noise posts
-                if upvotes < 25 and comments < 8:
+                if upvotes < 20 and comments < 6:
                     continue
 
                 title = html.unescape(post.get("title", "")).strip()
@@ -313,10 +319,10 @@ def fetch_reddit_trending(subreddits: list[str], bucket_name: str, seen_links: s
                         FEED_IMAGE_CACHE[permalink] = raw_img_url
 
                 LINK_SOURCE_BUCKET[permalink] = bucket_name
-                engagement_points = min(200.0, (upvotes * 0.4) + (comments * 1.5))
+                engagement_points = min(220.0, (upvotes * 0.45) + (comments * 1.6))
                 items.append({
-                    "title": title[:150],
-                    "summary": f"[Trending on r/{sub}: {upvotes} upvotes, {comments} comments] {selftext[:100]}",
+                    "title": title[:160],
+                    "summary": f"[r/{sub}: {upvotes} upvotes, {comments} comments] {selftext[:120]}",
                     "link": permalink,
                     "age_hours": age_hours,
                     "base_engagement": engagement_points,
@@ -345,7 +351,6 @@ def fetch_candidates_for_category(cat_key: str, cfg: dict, seen_links: set) -> l
                 raw_summary = re.sub(r"<[^>]+>", " ", getattr(entry, "summary", ""))
                 clean_summary = re.sub(r"\s+", " ", raw_summary).strip()
 
-                # Skip YouTube Shorts/promos that aren't real teasers/trailers/songs
                 if "youtube.com" in link and not any(
                     k in title.lower() for k in ["teaser", "trailer", "first look", "glimpse", "promo", "official", "song", "lyrical", "speech"]
                 ):
@@ -357,22 +362,21 @@ def fetch_candidates_for_category(cat_key: str, cfg: dict, seen_links: set) -> l
                         FEED_IMAGE_CACHE[link] = rss_img
                     LINK_SOURCE_BUCKET[link] = cat_key
                     raw_items.append({
-                        "title": title[:150],
-                        "summary": clean_summary[:110],
+                        "title": title[:160],
+                        "summary": clean_summary[:120],
                         "link": link,
                         "age_hours": age_hours,
-                        "base_engagement": 20.0 if "youtube.com" in link else 10.0,
+                        "base_engagement": 22.0 if "youtube.com" in link else 12.0,
                     })
         except Exception as e:
             print(f"⚠️ RSS error ({url}): {e}")
 
     if cfg["reddit"]:
-        reddit_items = fetch_reddit_trending(cfg["reddit"], cat_key, seen_links, limit=6)
+        reddit_items = fetch_reddit_trending(cfg["reddit"], cat_key, seen_links, limit=7)
         for r_item in reddit_items:
             if not any(x["link"] == r_item["link"] for x in raw_items):
                 raw_items.append(r_item)
 
-    # Compute cross-source keyword frequency to surface stories covered by multiple outlets
     token_counts: Counter = Counter()
     stop_words = {"with", "from", "that", "this", "after", "over", "into", "says", "will", "have", "news", "video", "official"}
     for it in raw_items:
@@ -380,7 +384,6 @@ def fetch_candidates_for_category(cat_key: str, cfg: dict, seen_links: set) -> l
         for w in words:
             token_counts[w] += 1
 
-    # Rank all candidates by virality score and keep top 9 for the AI editor
     for it in raw_items:
         it["trend_score"] = round(score_trend_velocity(it, token_counts), 1)
     raw_items.sort(key=lambda x: x["trend_score"], reverse=True)
@@ -392,36 +395,45 @@ def fetch_candidates_for_category(cat_key: str, cfg: dict, seen_links: set) -> l
             "link": x["link"],
             "trend_score": x["trend_score"],
         }
-        for x in raw_items[:9]
+        for x in raw_items[:10]
     ]
 
 
 # ==============================================================================
-# PER-CATEGORY AI EDITORIAL GENERATION (STRICT TREND QUALITY GATE)
+# PER-CATEGORY AI EDITORIAL GENERATION (@chennaiist VIRAL QUOTE & UPDATE STYLE)
 # ==============================================================================
 def build_category_prompt(cat_key: str, cfg: dict, candidates: list, count: int = CARDS_PER_CATEGORY) -> str:
     allowed_str = ", ".join(f'"{t}"' for t in cfg["allowed_tags"])
-    return f"""You are Head Editor for @_.star._.boy.___ (a viral Tamil Nadu youth news, Kollywood & cricket Instagram brand).
-Candidates below are pre-ranked by real-time `trend_score`. Pick ONLY the **{count} most viral, DM-shareable stories** (or fewer if the rest are boring) and return ONLY valid JSON: {{"drafts": [...]}}.
+    return f"""You are Head Content Editor for @_.star._.boy.___ (a viral Tamil Nadu pop-culture, Kollywood & cricket Instagram page styled like @chennaiist).
+From the candidates below in **{cfg['label']}**, pick ONLY the **{count} most viral, fan-shareable updates** and return ONLY valid JSON: {{"drafts": [...]}}.
 
 CATEGORY INSTRUCTION:
 {cfg['editorial_rule']}
 
+WRITING STYLE (@chennaiist FORMAT):
+- Instead of boring newspaper headlines, write crisp, punchy **1–2 sentence statements or direct quotes** that fans immediately share!
+- Examples of great `headline` style:
+  * "Back with The One." (with `quote_author`: "- Anirudh")
+  * "Producer Thanu confirms that Sandeep Reddy Vanga has made a cameo in Arasan." (with `quote_author`: "")
+  * "I'm doing a film with STR." (with `quote_author`: "- Santhanam")
+  * "Superstar Rajinikanth and Kamal Haasan from the sets of Dharman 🔥" (with `quote_author`: "")
+  * "Suriya 49 — Directed by Arun Matheswaran, an Anirudh Musical." (with `quote_author`: "")
+
 STRICT RULES:
 1. Allowed `ribbon_tag` values ONLY: {allowed_str}. Never use the word "VIRAL".
-2. QUALITY OVER QUANTITY: Skip boring routine news. Only pick stories that make young Tamil audiences comment, debate, or share to friends.
-3. FACTUAL GROUNDING: Stick strictly to the facts, names, and locations in each candidate's title and summary. Never invent cities or details not present in the source.
-4. "source_link": Copy the exact non-empty "link" URL from the chosen candidate.
-5. "headline": High-curiosity uppercase 6-10 words (crisp magazine cover style).
-6. "subject_name": Single famous person's full name in the story (e.g., "Vijay", "M. K. Stalin", "Yuvan Shankar Raja", "Ajith Kumar", "Rajinikanth", "Shreyas Iyer", "MS Dhoni").
+2. FACTUAL GROUNDING: Stick strictly to the facts, names, and quotes in each candidate. Never invent cities or fake quotes.
+3. "source_link": Copy the exact non-empty "link" URL from the chosen candidate.
+4. "headline": Crisp, high-impact 7–16 words (sentence case—NOT all-caps—so it reads like an authentic social media breaking card).
+5. "quote_author": If the headline is a direct quote or statement by a person, put "- Name" (e.g., "- Anirudh", "- RJ Balaji", "- Shubman Gill"); otherwise leave empty `""`.
+6. "subject_name": Single most famous star, leader, or cricketer in the story (e.g., "Anirudh Ravichander", "Suriya", "Vijay", "Rajinikanth", "Sivakarthikeyan", "Shubman Gill").
 7. "ai_visual_scene": Dramatic, text-free cinematic scene description (10-15 words) used only if no real photo exists.
-8. "caption": 2 punchy hook sentences + 1 natural debate/tag-a-friend question + short follow line ("Follow @_.star._.boy.___ for instant TN & Cinema alerts ⚡") + 5 hashtags including #StarBoyNews.
+8. "caption": 2 punchy hook sentences + 1 natural fan debate question + `"Follow @_.star._.boy.___ for instant TN & Cinema alerts ⚡"` + 5 hashtags including #StarBoyNews.
 
 CANDIDATES:
 {json.dumps(candidates, ensure_ascii=False)}
 
 JSON SCHEMA:
-{{"drafts": [{{"category": "{cat_key}", "source_link": "https://...", "ribbon_tag": "{cfg['default_tag']}", "headline": "UPPERCASE HEADLINE", "subject_name": "Name", "ai_visual_scene": "Cinematic editorial background description", "caption": "Caption + CTA + #hashtags"}}]}}"""
+{{"drafts": [{{"category": "{cat_key}", "source_link": "https://...", "ribbon_tag": "{cfg['default_tag']}", "headline": "Punchy social statement or quote here", "quote_author": "- Speaker Name", "subject_name": "Star Name", "ai_visual_scene": "Cinematic editorial background description", "caption": "Caption + CTA + #hashtags"}}]}}"""
 
 
 def parse_drafts_json(raw_text: str) -> list:
@@ -505,7 +517,7 @@ def generate_category_drafts(
                         model=model_name,
                         contents=prompt,
                         config=types.GenerateContentConfig(
-                            temperature=0.4,
+                            temperature=0.45,
                             max_output_tokens=2600,
                             response_mime_type="application/json",
                         ),
@@ -532,7 +544,7 @@ def generate_category_drafts(
                     },
                     json={
                         "model": groq_model,
-                        "temperature": 0.4,
+                        "temperature": 0.45,
                         "max_tokens": 2600,
                         "response_format": {"type": "json_object"},
                         "messages": [
@@ -591,11 +603,18 @@ SUBJECT_ALIASES = {
     "anirudh": "Anirudh Ravichander",
     "dhanush": "Dhanush",
     "sivakarthikeyan": "Sivakarthikeyan",
+    "str": "Silambarasan",
+    "simbu": "Silambarasan",
     "kamal": "Kamal Haasan",
     "kamal haasan": "Kamal Haasan",
+    "kamalhaasan": "Kamal Haasan",
     "lokesh kanagaraj": "Lokesh Kanagaraj",
+    "arun matheswaran": "Arun Matheswaran",
+    "rj balaji": "RJ Balaji",
+    "santhanam": "Santhanam",
     "nayanthara": "Nayanthara",
     "trisha": "Trisha Krishnan",
+    "sreeleela": "Sreeleela",
     "dhoni": "MS Dhoni",
     "ms dhoni": "MS Dhoni",
     "ruturaj": "Ruturaj Gaikwad",
@@ -607,10 +626,9 @@ SUBJECT_ALIASES = {
     "virat kohli": "Virat Kohli",
     "suryakumar yadav": "Suryakumar Yadav",
     "ishan kishan": "Ishan Kishan",
+    "mohammed siraj": "Mohammed Siraj",
     "hardik pandya": "Hardik Pandya",
     "jasprit bumrah": "Jasprit Bumrah",
-    "kl rahul": "KL Rahul",
-    "rishabh pant": "Rishabh Pant",
     "csk": "Chennai Super Kings",
 }
 
@@ -645,7 +663,6 @@ def fetch_article_lead_image(article_url: str) -> Image.Image | None:
     if article_url in FEED_IMAGE_CACHE:
         cached_url = FEED_IMAGE_CACHE[article_url]
         img = download_valid_image(cached_url)
-        # Fallback to hqdefault.jpg if YouTube video lacks maxresdefault
         if img is None and "maxresdefault.jpg" in cached_url:
             img = download_valid_image(cached_url.replace("maxresdefault.jpg", "hqdefault.jpg"))
         if img is not None:
@@ -752,13 +769,13 @@ def generate_ai_editorial_cover(ai_scene: str, category: str) -> Image.Image | N
         f"no text, no letters, no watermark, 8k magazine editorial photography"
     )
     seed = random.randint(1000, 999999)
-    url = f"https://image.pollinations.ai/prompt/{quote(full_prompt)}?width={CARD_WIDTH}&height={CARD_HEIGHT}&nologo=true&seed={seed}"
+    url = f"https://image.pollinations.ai/prompt/{quote(full_prompt)}?width={CARD_WIDTH}&height=740&nologo=true&seed={seed}"
     try:
         print(f"🎨 Generating AI editorial cover ({base_scene[:55]}...)...")
         resp = requests.get(url, headers=HEADERS, timeout=30)
         if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", "").lower():
             img = Image.open(BytesIO(resp.content)).convert("RGB")
-            if img.width >= 512 and img.height >= 512:
+            if img.width >= 512 and img.height >= 400:
                 return img
     except Exception as e:
         print(f"⚠️ AI cover generation skipped: {e}")
@@ -787,7 +804,7 @@ def get_cover_photo(draft: dict) -> Image.Image | None:
 
 
 # ==============================================================================
-# CRISP 1080x1080 EDGE-TO-EDGE MAGAZINE COVER RENDERER
+# @chennaiist-STYLE 1080x1080 TOP-HEADER + FULL UNCROPPED PHOTO RENDERER
 # ==============================================================================
 def load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     font_candidates = [
@@ -805,7 +822,8 @@ def load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
-def fit_cover_crisp_edge_to_edge(img: Image.Image, target_w: int = CARD_WIDTH, target_h: int = CARD_HEIGHT) -> Image.Image:
+def fit_photo_panel(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
+    """Fits photo into the bottom 1080x740 panel cleanly without slicing faces or adding blur."""
     src_ratio = img.width / img.height
     dst_ratio = target_w / target_h
 
@@ -820,25 +838,25 @@ def fit_cover_crisp_edge_to_edge(img: Image.Image, target_w: int = CARD_WIDTH, t
         best_left = excess_w // 2
         best_score = -1.0
         for candidate_left in (0, excess_w // 2, excess_w):
-            crop_box = resized.crop((candidate_left, 0, candidate_left + target_w, int(target_h * 0.65)))
+            crop_box = resized.crop((candidate_left, 0, candidate_left + target_w, int(target_h * 0.75)))
             stat = ImageStat.Stat(crop_box.convert("L"))
-            score = stat.stddev[0]
-            if score > best_score:
-                best_score = score
+            if stat.stddev[0] > best_score:
+                best_score = stat.stddev[0]
                 best_left = candidate_left
         return resized.crop((best_left, 0, best_left + target_w, target_h))
     else:
         new_w = target_w
         new_h = int(target_w / src_ratio)
         resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        top = int((new_h - target_h) * 0.12)
+        top = int((new_h - target_h) * 0.12)  # Top-biased so faces are never clipped
         return resized.crop((0, top, target_w, top + target_h))
 
 
 def render_news_card(draft: dict, index: int) -> str | None:
     W, H = CARD_WIDTH, CARD_HEIGHT
     ribbon_tag = draft.get("ribbon_tag", "BREAKING NEWS").upper().strip()
-    headline = draft.get("headline", "").upper().strip()
+    headline = draft.get("headline", "").strip()
+    quote_author = draft.get("quote_author", "").strip()
     source_link = draft.get("source_link", "").strip()
 
     if not headline or not source_link.startswith("http"):
@@ -854,74 +872,64 @@ def render_news_card(draft: dict, index: int) -> str | None:
     accent = palette["accent"]
     badge_text_color = palette["badge_text"]
 
-    # 1. Crisp edge-to-edge cover photo
-    canvas = fit_cover_crisp_edge_to_edge(raw_photo, W, H)
-    canvas = ImageEnhance.Contrast(canvas).enhance(1.10)
-    canvas = ImageEnhance.Sharpness(canvas).enhance(1.08)
+    # Fonts
+    brand_font = load_font(23)
+    tag_font = load_font(21)
+    headline_font = load_font(38)
+    author_font = load_font(30)
 
-    # 2. Smooth bottom dark gradient vignette
-    gradient = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    g_draw = ImageDraw.Draw(gradient)
-    fade_start = int(H * 0.44)
-    for y in range(fade_start, H):
-        progress = (y - fade_start) / (H - fade_start)
-        alpha = int(min(248, (progress ** 1.45) * 255))
-        g_draw.line([(0, y), (W, y)], fill=(8, 10, 16, alpha))
+    # Wrap headline for clean top header panel
+    wrapped_lines = textwrap.wrap(headline, width=42)[:3]
+    line_height = 48
+    text_block_h = len(wrapped_lines) * line_height
+    author_h = 44 if quote_author else 0
 
-    canvas = Image.alpha_composite(canvas.convert("RGBA"), gradient)
+    header_h = 112 + text_block_h + author_h + 28
+    header_h = max(290, min(390, header_h))
+    photo_h = H - header_h
+
+    # 1. Pure obsidian dark canvas (#0A0D14)
+    canvas = Image.new("RGB", (W, H), (10, 13, 20))
     draw = ImageDraw.Draw(canvas)
 
-    # 3. Fonts
-    tag_font = load_font(28)
-    headline_font = load_font(52)
-    meta_font = load_font(24)
+    # 2. Top Brand Header: @_.star._.boy.___ on left + Category Pill on right
+    draw.text((48, 34), "STAR BOY", font=brand_font, fill=(255, 255, 255))
+    sb_bbox = draw.textbbox((48, 34), "STAR BOY", font=brand_font)
+    draw.text((sb_bbox[2] + 12, 34), "|  @_.star._.boy.___", font=tag_font, fill=(148, 163, 184))
 
-    # 4. Wrap headline lines & compute bottom layout
-    wrapped_lines = textwrap.wrap(headline, width=26)[:4]
-    line_height = 62
-    block_height = len(wrapped_lines) * line_height
-    bottom_margin = 98
-    headline_top = H - bottom_margin - block_height
-
-    # 5. Slanted ribbon tag above headline
     tag_bbox = draw.textbbox((0, 0), ribbon_tag, font=tag_font)
-    tag_w = (tag_bbox[2] - tag_bbox[0]) + 44
-    tag_h = 48
-    ribbon_x = 60
-    ribbon_y = headline_top - tag_h - 22
-    slant = 15
+    tag_w = (tag_bbox[2] - tag_bbox[0]) + 28
+    tag_h = 34
+    tag_x = W - 48 - tag_w
+    tag_y = 30
+    draw.rounded_rectangle([tag_x, tag_y, tag_x + tag_w, tag_y + tag_h], radius=6, fill=accent)
+    draw.text((tag_x + 14, tag_y + 5), ribbon_tag, font=tag_font, fill=badge_text_color)
 
-    ribbon_poly = [
-        (ribbon_x + slant, ribbon_y),
-        (ribbon_x + tag_w + slant, ribbon_y),
-        (ribbon_x + tag_w, ribbon_y + tag_h),
-        (ribbon_x, ribbon_y + tag_h),
-    ]
-    draw.polygon(ribbon_poly, fill=accent)
-    draw.text((ribbon_x + 24, ribbon_y + 9), ribbon_tag, font=tag_font, fill=badge_text_color)
+    # Subtle divider line under brand bar
+    draw.line([(48, 82), (W - 48, 82)], fill=(30, 41, 59), width=2)
 
-    # 6. Vertical accent bar + headline text
-    bar_x = 60
-    draw.rectangle([bar_x, headline_top + 6, bar_x + 9, headline_top + block_height - 6], fill=accent)
-
-    curr_y = headline_top
+    # 3. Punchy Quote / Statement Text in Upper Header
+    curr_y = 102
     for line in wrapped_lines:
-        draw.text((bar_x + 26, curr_y), line, font=headline_font, fill=(255, 255, 255))
+        draw.text((48, curr_y), line, font=headline_font, fill=(248, 250, 252))
         curr_y += line_height
 
-    # 7. Footer bar: DD/MM/YYYY date stamp & @_.star._.boy.___ handle
-    footer_y = H - 62
-    draw.line([(60, footer_y - 14), (W - 60, footer_y - 14)], fill=(255, 255, 255, 70), width=2)
-    date_str = datetime.now().strftime("%d/%m/%Y")
-    draw.text((60, footer_y), date_str, font=meta_font, fill=accent)
+    if quote_author:
+        if not quote_author.startswith("-"):
+            quote_author = f"- {quote_author}"
+        draw.text((48, curr_y + 8), quote_author, font=author_font, fill=accent)
 
-    handle = "@_.star._.boy.___"
-    h_bbox = draw.textbbox((0, 0), handle, font=meta_font)
-    h_w = h_bbox[2] - h_bbox[0]
-    draw.text((W - 60 - h_w, footer_y), handle, font=meta_font, fill=(226, 232, 240))
+    # 4. Crisp Full-Width Photo Panel in Lower 70% (zero blur, zero face cropping)
+    photo_panel = fit_photo_panel(raw_photo, W, photo_h)
+    photo_panel = ImageEnhance.Contrast(photo_panel).enhance(1.06)
+    photo_panel = ImageEnhance.Sharpness(photo_panel).enhance(1.06)
+    canvas.paste(photo_panel, (0, header_h))
+
+    # Thin gold accent separator between header and photo
+    draw.rectangle([0, header_h, W, header_h + 4], fill=accent)
 
     out_path = os.path.join(OUTPUT_DIR, f"starboy_card_{index}.png")
-    canvas.convert("RGB").save(out_path, "PNG", optimize=True)
+    canvas.save(out_path, "PNG", optimize=True)
     return out_path
 
 
@@ -1020,7 +1028,7 @@ def main():
         json.dump(batch_records, f, indent=2, ensure_ascii=False)
 
     save_history(seen_links)
-    print(f"🚀 Sent {sent_count} trending drafts across all categories to Telegram!")
+    print(f"🚀 Sent {sent_count} viral drafts across all categories to Telegram!")
 
     if sent_count == 0:
         short_err = (" | ".join(errors)[:350]) or "No complete drafts with valid cover photos."
