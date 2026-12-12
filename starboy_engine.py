@@ -32,14 +32,14 @@ GEMINI_MODELS = [
 ]
 
 PREFERRED_GROQ_MODELS = [
-    "llama-3.3-70b-versatile",
-    "meta-llama/llama-4-scout-17b-16e-instruct",
-    "meta-llama/llama-4-maverick-17b-128e-instruct",
-    "qwen/qwen3-32b",
     "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "qwen/qwen3.6-27b",
+    "qwen/qwen3-32b",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "moonshotai/kimi-k2-instruct",
 ]
 
-# Hyper-focused feeds for Tamil Nadu Politics, TN News, Kollywood/Cinema, Sports & India/World
 RSS_FEEDS = {
     "TN_POLITICS": [
         "https://news.google.com/rss/search?q=(TVK+OR+Vijay+OR+DMK+OR+Stalin+OR+Udhayanidhi+OR+ADMK+OR+Edappadi+OR+Seeman+OR+Annamalai)+Tamil+Nadu+politics&hl=en-IN&gl=IN&ceid=IN:en",
@@ -152,7 +152,7 @@ def fetch_category_candidates(seen_links: set) -> dict:
 
 
 # ==============================================================================
-# AI EDITORIAL GENERATION (GEMINI + AUTO-DISCOVERED GROQ MODELS)
+# AI EDITORIAL GENERATION (GEMINI + ACTIVE GROQ FREE-TIER CHAT MODELS)
 # ==============================================================================
 def build_editorial_prompt(candidates_by_cat: dict) -> str:
     return f"""
@@ -211,6 +211,7 @@ def parse_drafts_json(raw_text: str) -> list:
 
 
 def get_available_groq_models() -> list:
+    skip_keywords = ["whisper", "guard", "tts", "embed", "vision", "orpheus", "safeguard", "arabic"]
     try:
         resp = requests.get(
             "https://api.groq.com/openai/v1/models",
@@ -221,13 +222,13 @@ def get_available_groq_models() -> list:
             all_ids = [
                 m["id"]
                 for m in resp.json().get("data", [])
-                if not any(skip in m["id"].lower() for skip in ["whisper", "guard", "tts", "embed", "vision"])
+                if not any(skip in m["id"].lower() for skip in skip_keywords)
             ]
             ordered = [m for m in PREFERRED_GROQ_MODELS if m in all_ids]
             remaining = [m for m in all_ids if m not in ordered]
             combined = ordered + remaining
             if combined:
-                return combined[:5]
+                return combined[:4]
     except Exception as e:
         print(f"⚠️ Could not fetch Groq model list: {e}")
     return PREFERRED_GROQ_MODELS
@@ -290,7 +291,7 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
                             {"role": "user", "content": prompt},
                         ],
                     },
-                    timeout=35,
+                    timeout=40,
                 )
                 if resp.status_code == 200:
                     content = resp.json()["choices"][0]["message"]["content"]
@@ -340,7 +341,6 @@ def fetch_article_lead_image(article_url: str) -> Image.Image | None:
         final_url = resp.url
         html = resp.text
 
-        # Check og:image, twitter:image, and JSON-LD image URLs from the actual news article
         patterns = [
             r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
             r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
@@ -392,12 +392,9 @@ def fetch_wikimedia_subject_image(subject_name: str) -> Image.Image | None:
 
 
 def get_cover_photo(article_url: str, subject_name: str) -> Image.Image:
-    # 1. Exact press photo from the news article itself
     img = fetch_article_lead_image(article_url)
-    # 2. Verified real photo of the named politician/actor/cricketer/place via Wikipedia API
     if img is None:
         img = fetch_wikimedia_subject_image(subject_name)
-    # 3. Clean obsidian editorial canvas (never random unrelated stock photos)
     if img is None:
         img = Image.new("RGB", (1080, 1350), (14, 18, 28))
     return img
