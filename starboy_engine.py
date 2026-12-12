@@ -2,10 +2,11 @@ import os
 import re
 import json
 import time
+import calendar
 import textwrap
 from io import BytesIO
-from datetime import datetime
-from urllib.parse import quote_plus, urljoin
+from datetime import datetime, timezone
+from urllib.parse import urljoin
 
 import feedparser
 import requests
@@ -26,6 +27,8 @@ PENDING_FILE = "pending_batch.json"
 OUTPUT_DIR = "output_cards"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
+MAX_ARTICLE_AGE_HOURS = 36  # Only fresh news from the last 36 hours
+
 GEMINI_MODELS = [
     "gemini-4-hydrogen",
     "gemini-3.5-flash-lite",
@@ -40,19 +43,17 @@ PREFERRED_GROQ_MODELS = [
     "moonshotai/kimi-k2-instruct",
 ]
 
+# 100% DIRECT NEWS PUBLISHER RSS FEEDS (NO GOOGLE NEWS RSS)
 RSS_FEEDS = {
-    "TN_POLITICS": [
-        "https://news.google.com/rss/search?q=(TVK+OR+Vijay+OR+DMK+OR+Stalin+OR+Udhayanidhi+OR+ADMK+OR+Edappadi+OR+Seeman+OR+Annamalai)+Tamil+Nadu+politics&hl=en-IN&gl=IN&ceid=IN:en",
+    "TN_STATE_AND_POLITICS": [
         "https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss",
-    ],
-    "TAMIL_NADU": [
-        "https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss",
+        "https://www.thehindu.com/news/cities/chennai/feeder/default.rss",
         "https://timesofindia.indiatimes.com/rssfeeds/2950623.cms",
     ],
     "CINEMA": [
-        "https://news.google.com/rss/search?q=(Kollywood+OR+Tamil+cinema+OR+Yuvan+Shankar+Raja+OR+Anirudh+OR+Rajinikanth+OR+Thalapathy+Vijay+OR+Ajith+OR+Suriya)+trailer+OR+first+look+OR+update&hl=en-IN&gl=IN&ceid=IN:en",
         "https://www.thehindu.com/entertainment/movies/feeder/default.rss",
         "https://timesofindia.indiatimes.com/rssfeeds/1081479906.cms",
+        "https://indianexpress.com/section/entertainment/tamil/feed/",
     ],
     "SPORTS": [
         "https://www.thehindu.com/sport/feeder/default.rss",
@@ -93,13 +94,12 @@ HEADERS = {
 
 BAD_IMAGE_KEYWORDS = [
     "logo", "default", "placeholder", "icon", "avatar", "sprite",
-    "brand", "favicon", "1x1", "pixel", "banner-ad", "google_news",
-    "gstatic", "lh3.googleusercontent.com/J6_coFbogxhRI9iM864NL_liGXvsQp2AupsKei7z0cNNfDvGUmWUy20nuUhkREQyrpY4bEeIBuc",
+    "brand", "favicon", "1x1", "pixel", "banner-ad", "gstatic",
 ]
 
 
 # ==============================================================================
-# HISTORY HELPERS
+# HISTORY & FRESHNESS HELPERS
 # ==============================================================================
 def load_history() -> set:
     if os.path.exists(HISTORY_FILE):
@@ -119,33 +119,49 @@ def save_history(seen_links: set) -> None:
         json.dump(trimmed, f, indent=2, ensure_ascii=False)
 
 
+def is_recent_entry(entry) -> bool:
+    published_struct = getattr(entry, "published_parsed", None) or getattr(entry, "updated_parsed", None)
+    if not published_struct:
+        return True
+    try:
+        pub_ts = calendar.timegm(published_struct)
+        now_ts = datetime.now(timezone.utc).timestamp()
+        age_hours = (now_ts - pub_ts) / 3600.0
+        return age_hours <= MAX_ARTICLE_AGE_HOURS
+    except Exception:
+        return True
+
+
 # ==============================================================================
-# RSS FETCHING (COMPACT PAYLOAD TO STAY WELL UNDER FREE-TIER TOKEN LIMITS)
+# DIRECT PUBLISHER RSS FETCHING
 # ==============================================================================
 def fetch_category_candidates(seen_links: set) -> dict:
     collected = {}
     for category, urls in RSS_FEEDS.items():
         print(f"🔎 Scanning {category}...")
         items = []
+        limit = 7 if category == "TN_STATE_AND_POLITICS" else 4
         for url in urls:
             try:
                 feed = feedparser.parse(url)
-                for entry in feed.entries[:8]:
+                for entry in feed.entries[:10]:
+                    if not is_recent_entry(entry):
+                        continue
                     link = getattr(entry, "link", "").strip()
                     title = getattr(entry, "title", "").strip()
                     raw_summary = re.sub(r"<[^>]+>", " ", getattr(entry, "summary", ""))
                     clean_summary = re.sub(r"\s+", " ", raw_summary).strip()
-                    if link and title and link not in seen_links:
+                    if link and title and link not in seen_links and not any(x["link"] == link for x in items):
                         items.append({
                             "title": title[:160],
                             "summary": clean_summary[:120],
                             "link": link,
                         })
-                    if len(items) >= 3:
+                    if len(items) >= limit:
                         break
             except Exception as e:
                 print(f"⚠️ RSS error ({url}): {e}")
-            if len(items) >= 3:
+            if len(items) >= limit:
                 break
         if items:
             collected[category] = items
@@ -157,30 +173,30 @@ def fetch_category_candidates(seen_links: set) -> dict:
 # ==============================================================================
 def build_editorial_prompt(candidates_by_cat: dict) -> str:
     return f"""You are Head Editor for @_.star._.boy.___ (Tamil Nadu & global youth news/culture Instagram).
-Pick the SINGLE best story per category and return ONLY valid JSON: {{"drafts": [...]}}.
+Select 6 distinct stories from today's direct news feeds and return ONLY valid JSON: {{"drafts": [...]}}.
 
-PRIORITIES:
-- TN_POLITICS: TVK (Vijay) vs DMK (Stalin/Udhayanidhi), ADMK, NTK, BJP clashes, speeches, alliances.
-- TAMIL_NADU: Chennai/TN state updates, civic/weather/trending incidents.
-- CINEMA: Kollywood & South cinema first looks, trailers, box office, Yuvan/Anirudh/Vijay/Ajith/Rajini/Suriya buzz.
-- SPORTS: Team India cricket, IPL/CSK, major sports.
-- INDIA_WORLD: Top national & global breaking headlines.
-- GOOD_NEWS: Uplifting science, space, or positive stories.
+SLOTS TO PICK (6 TOTAL, NO DUPLICATE LINKS):
+1. "TN_POLITICS" (from TN_STATE_AND_POLITICS): Best Tamil Nadu political story (TVK/Vijay vs DMK/Stalin/Udhayanidhi, ADMK, NTK, BJP speeches, rallies, or political debate).
+2. "TAMIL_NADU" (from TN_STATE_AND_POLITICS): Best non-political Chennai / Tamil Nadu state update, civic news, weather, or trending incident.
+3. "CINEMA" (from CINEMA): Best Kollywood / Indian / global cinema update (first look, trailer, release, box office, or celebrity buzz).
+4. "SPORTS" (from SPORTS): Best Team India cricket, IPL/CSK, or global sports update.
+5. "INDIA_WORLD" (from INDIA_WORLD): Best national or global breaking news story.
+6. "GOOD_NEWS" (from GOOD_NEWS): Best uplifting science, space, or positive story.
 
 RULES:
 1. Never use "VIRAL" in ribbon_tag.
 2. Confirmed facts -> "TN POLITICS", "TAMIL NADU", "CINEMA UPDATE", "SPORTS UPDATE", "BREAKING NEWS", or "GOOD NEWS".
    Rumors/unconfirmed chatter -> "TN POLITICAL BUZZ", "CINEMA BUZZ", "SPORTS BUZZ", "WORLD BUZZ", or "TRENDING BUZZ" with cautious wording ("Reports suggest...").
 3. "headline": Uppercase 6-11 words.
-4. "subject_name": Exact Wikipedia-searchable name of main person/team/place (e.g., "Vijay (actor)", "M. K. Stalin", "Yuvan Shankar Raja", "Shubman Gill").
+4. "subject_name": Single most famous person, team, or city in the story (e.g., "Vijay", "Udhayanidhi Stalin", "M. K. Stalin", "Ajith Kumar", "Shubman Gill", "Chennai").
 5. "caption": 3 concise sentences + 1 CTA question + 5 hashtags including #StarBoyNews.
-6. Preserve exact "category" and "source_link".
+6. Preserve exact "source_link" from the chosen candidate.
 
 CANDIDATES:
 {json.dumps(candidates_by_cat, ensure_ascii=False)}
 
 JSON SCHEMA:
-{{"drafts": [{{"category": "TN_POLITICS", "ribbon_tag": "TN POLITICS", "headline": "UPPERCASE HEADLINE", "subject_name": "Exact Name", "caption": "Caption + CTA + #hashtags", "source_link": "https://..."}}]}}"""
+{{"drafts": [{{"category": "TN_POLITICS", "ribbon_tag": "TN POLITICS", "headline": "UPPERCASE HEADLINE", "subject_name": "Vijay", "caption": "Caption + CTA + #hashtags", "source_link": "https://..."}}]}}"""
 
 
 def parse_drafts_json(raw_text: str) -> list:
@@ -226,7 +242,7 @@ def get_available_groq_models() -> list:
 
 def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
     if not candidates_by_cat:
-        return [], "No fresh RSS articles found outside history.json."
+        return [], "No fresh RSS articles found within the last 36 hours."
 
     prompt = build_editorial_prompt(candidates_by_cat)
     errors = []
@@ -305,16 +321,38 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
 
 
 # ==============================================================================
-# ACCURATE PHOTO FETCHER (ARTICLE OG:IMAGE FIRST -> WIKIMEDIA COMMONS -> FALLBACK)
+# ACCURATE PHOTO FETCHER (DIRECT PUBLISHER OG:IMAGE -> WIKIPEDIA -> COMMONS)
 # ==============================================================================
+SUBJECT_ALIASES = {
+    "vijay": "Vijay (actor)",
+    "cm vijay": "Vijay (actor)",
+    "thalapathy vijay": "Vijay (actor)",
+    "stalin": "M. K. Stalin",
+    "mk stalin": "M. K. Stalin",
+    "udhayanidhi": "Udhayanidhi Stalin",
+    "udhayanidhi stalin": "Udhayanidhi Stalin",
+    "edappadi": "Edappadi K. Palaniswami",
+    "eps": "Edappadi K. Palaniswami",
+    "seeman": "Seeman (politician)",
+    "annamalai": "K. Annamalai",
+    "ajith": "Ajith Kumar",
+    "rajinikanth": "Rajinikanth",
+    "suriya": "Suriya",
+    "yuvan": "Yuvan Shankar Raja",
+    "anirudh": "Anirudh Ravichander",
+}
+
+
 def is_valid_image_url(url: str) -> bool:
     if not url or not url.startswith("http"):
         return False
     lower = url.lower()
+    if lower.endswith(".svg") or lower.endswith(".gif"):
+        return False
     return not any(bad in lower for bad in BAD_IMAGE_KEYWORDS)
 
 
-def download_valid_image(img_url: str, min_w: int = 420, min_h: int = 280) -> Image.Image | None:
+def download_valid_image(img_url: str, min_w: int = 380, min_h: int = 260) -> Image.Image | None:
     if not is_valid_image_url(img_url):
         return None
     try:
@@ -329,6 +367,8 @@ def download_valid_image(img_url: str, min_w: int = 420, min_h: int = 280) -> Im
 
 
 def fetch_article_lead_image(article_url: str) -> Image.Image | None:
+    if not article_url:
+        return None
     try:
         resp = requests.get(article_url, headers=HEADERS, timeout=12, allow_redirects=True)
         if resp.status_code != 200:
@@ -356,17 +396,19 @@ def fetch_article_lead_image(article_url: str) -> Image.Image | None:
     return None
 
 
-def fetch_wikimedia_subject_image(subject_name: str) -> Image.Image | None:
+def fetch_wikipedia_or_commons_image(subject_name: str) -> Image.Image | None:
     if not subject_name:
         return None
+    normalized = SUBJECT_ALIASES.get(subject_name.strip().lower(), subject_name.strip())
+
     try:
         api_url = "https://en.wikipedia.org/w/api.php"
         params = {
             "action": "query",
             "format": "json",
             "generator": "search",
-            "gsrsearch": subject_name,
-            "gsrlimit": 3,
+            "gsrsearch": normalized,
+            "gsrlimit": 5,
             "prop": "pageimages",
             "piprop": "original|thumbnail",
             "pithumbsize": 1200,
@@ -377,19 +419,53 @@ def fetch_wikimedia_subject_image(subject_name: str) -> Image.Image | None:
             for page in pages.values():
                 for key in ("original", "thumbnail"):
                     src = page.get(key, {}).get("source", "")
-                    img = download_valid_image(src, min_w=350, min_h=300)
+                    img = download_valid_image(src, min_w=320, min_h=280)
                     if img is not None:
-                        print(f"🖼️ Matched Wikimedia subject photo for '{subject_name}'")
+                        print(f"🖼️ Matched Wikipedia portrait for '{normalized}'")
                         return img
     except Exception as e:
-        print(f"⚠️ Wikimedia search skipped: {e}")
+        print(f"⚠️ Wikipedia search skipped: {e}")
+
+    try:
+        commons_url = "https://commons.wikimedia.org/w/api.php"
+        params = {
+            "action": "query",
+            "format": "json",
+            "generator": "search",
+            "gsrsearch": f"filetype:bitmap {normalized}",
+            "gsrnamespace": 6,
+            "gsrlimit": 5,
+            "prop": "imageinfo",
+            "iiprop": "url",
+            "iiurlwidth": 1200,
+        }
+        resp = requests.get(commons_url, params=params, headers=HEADERS, timeout=10)
+        if resp.status_code == 200:
+            pages = resp.json().get("query", {}).get("pages", {})
+            for page in pages.values():
+                info_list = page.get("imageinfo", [])
+                if info_list:
+                    src = info_list[0].get("thumburl") or info_list[0].get("url", "")
+                    img = download_valid_image(src, min_w=320, min_h=280)
+                    if img is not None:
+                        print(f"🖼️ Matched Wikimedia Commons photo for '{normalized}'")
+                        return img
+    except Exception as e:
+        print(f"⚠️ Commons search skipped: {e}")
+
     return None
 
 
-def get_cover_photo(article_url: str, subject_name: str) -> Image.Image:
+def get_cover_photo(article_url: str, subject_name: str, headline: str = "") -> Image.Image:
     img = fetch_article_lead_image(article_url)
     if img is None:
-        img = fetch_wikimedia_subject_image(subject_name)
+        img = fetch_wikipedia_or_commons_image(subject_name)
+    if img is None and headline:
+        for key, alias in SUBJECT_ALIASES.items():
+            if re.search(rf"\b{re.escape(key)}\b", headline.lower()):
+                img = fetch_wikipedia_or_commons_image(alias)
+                if img is not None:
+                    break
     if img is None:
         img = Image.new("RGB", (1080, 1350), (14, 18, 28))
     return img
@@ -427,7 +503,7 @@ def fit_cover_top_biased(img: Image.Image, target_w: int = 1080, target_h: int =
         new_w = target_w
         new_h = int(target_w / src_ratio)
         resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        top = int((new_h - target_h) * 0.15)
+        top = int((new_h - target_h) * 0.12)
         return resized.crop((0, top, target_w, top + target_h))
 
 
@@ -440,7 +516,11 @@ def render_news_card(draft: dict, index: int) -> str:
     badge_text_color = palette["badge_text"]
 
     # 1. Background cover photo
-    raw_photo = get_cover_photo(draft.get("source_link", ""), draft.get("subject_name", ""))
+    raw_photo = get_cover_photo(
+        draft.get("source_link", ""),
+        draft.get("subject_name", ""),
+        headline,
+    )
     canvas = fit_cover_top_biased(raw_photo, W, H)
     canvas = ImageEnhance.Contrast(canvas).enhance(1.08)
 
