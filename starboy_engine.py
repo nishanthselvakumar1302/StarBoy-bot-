@@ -50,6 +50,7 @@ RSS_FEEDS = {
         "https://indianexpress.com/section/entertainment/tamil/feed/",
         "https://www.pinkvilla.com/rss/south.xml",
         "https://www.indiaglitz.com/tamil/rss/news.xml",
+        "https://timesofindia.indiatimes.com/rssfeeds/1081479906.cms",
     ],
     "TN_POLITICS_VERIFIED": [
         "https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss",
@@ -73,6 +74,15 @@ RSS_FEEDS = {
 REDDIT_FEEDS = {
     "CINEMA_BUZZ": ["kollywood"],
     "TN_BUZZ": ["TamilNadu", "Chennai"],
+}
+
+ALLOWED_TAGS_BY_SOURCE = {
+    "CINEMA_VERIFIED": ("CINEMA UPDATE", ["CINEMA UPDATE", "CINEMA BUZZ"]),
+    "CINEMA_BUZZ": ("CINEMA BUZZ", ["CINEMA BUZZ"]),
+    "TN_POLITICS_VERIFIED": ("TN POLITICS", ["TN POLITICS", "TAMIL NADU", "TN POLITICAL BUZZ"]),
+    "TN_BUZZ": ("TN POLITICAL BUZZ", ["TN POLITICAL BUZZ", "TRENDING BUZZ", "TAMIL NADU"]),
+    "SPORTS": ("SPORTS UPDATE", ["SPORTS UPDATE", "SPORTS BUZZ"]),
+    "INDIA_WORLD_TECH": ("BREAKING NEWS", ["BREAKING NEWS", "TECH & FUTURE", "GOOD NEWS", "WORLD BUZZ"]),
 }
 
 THEME_PALETTES = {
@@ -101,7 +111,7 @@ HEADERS = {
 }
 
 REDDIT_HEADERS = {
-    "User-Agent": "linux:starboy-news-engine:v2.3 (by /u/starboy_tn_media)",
+    "User-Agent": "linux:starboy-news-engine:v2.4 (by /u/starboy_tn_media)",
     "Accept": "application/json",
 }
 
@@ -112,6 +122,7 @@ BAD_IMAGE_KEYWORDS = [
 ]
 
 FEED_IMAGE_CACHE: dict[str, str] = {}
+LINK_SOURCE_BUCKET: dict[str, str] = {}
 
 
 # ==============================================================================
@@ -174,7 +185,7 @@ def extract_rss_entry_image(entry, base_url: str) -> str:
 # ==============================================================================
 # PUBLISHER RSS + REDDIT JSON TREND FETCHING
 # ==============================================================================
-def fetch_reddit_trending(subreddits: list[str], seen_links: set, limit: int = 4) -> list:
+def fetch_reddit_trending(subreddits: list[str], bucket_name: str, seen_links: set, limit: int = 4) -> list:
     items = []
     now_ts = datetime.now(timezone.utc).timestamp()
     for sub in subreddits:
@@ -206,6 +217,7 @@ def fetch_reddit_trending(subreddits: list[str], seen_links: set, limit: int = 4
                     if raw_img_url.startswith("http"):
                         FEED_IMAGE_CACHE[permalink] = raw_img_url
 
+                LINK_SOURCE_BUCKET[permalink] = bucket_name
                 items.append({
                     "title": title[:150],
                     "summary": f"[r/{sub} | {post.get('score', 0)} upvotes] {selftext[:100]}",
@@ -242,6 +254,7 @@ def fetch_category_candidates(seen_links: set) -> dict:
                         rss_img = extract_rss_entry_image(entry, link)
                         if rss_img:
                             FEED_IMAGE_CACHE[link] = rss_img
+                        LINK_SOURCE_BUCKET[link] = category
                         items.append({
                             "title": title[:150],
                             "summary": clean_summary[:110],
@@ -258,7 +271,7 @@ def fetch_category_candidates(seen_links: set) -> dict:
 
     for buzz_cat, subs in REDDIT_FEEDS.items():
         print(f"🔥 Scanning Reddit {buzz_cat} ({', '.join(subs)})...")
-        reddit_items = fetch_reddit_trending(subs, seen_links, limit=4)
+        reddit_items = fetch_reddit_trending(subs, buzz_cat, seen_links, limit=4)
         if reddit_items:
             collected[buzz_cat] = reddit_items
 
@@ -266,41 +279,41 @@ def fetch_category_candidates(seen_links: set) -> dict:
 
 
 # ==============================================================================
-# AI EDITORIAL GENERATION (40% CINEMA | 30% TN POLITICS | 20% CRICKET | 10% WORLD/TECH)
+# AI EDITORIAL GENERATION (STRICT SOURCE-BUCKET GROUNDING)
 # ==============================================================================
 def build_editorial_prompt(candidates_by_cat: dict) -> str:
     include_second_tn_slot = random.random() < 0.5
     slot_5_instruction = (
-        '5. "TN_BUZZ" (from TN_BUZZ or TN_POLITICS_VERIFIED): Second Tamil Nadu political speech, alliance clash, or trending Chennai/TN youth debate. Use "TN POLITICAL BUZZ" or "TAMIL NADU".'
+        '5. Pick 1 story ONLY from TN_BUZZ or TN_POLITICS_VERIFIED -> ribbon_tag "TN POLITICAL BUZZ" or "TAMIL NADU".'
         if include_second_tn_slot
-        else '5. "INDIA_WORLD_TECH" (from INDIA_WORLD_TECH): Most shareable Indian/global breaking news, AI/tech milestone, or uplifting story. Use "BREAKING NEWS", "TECH & FUTURE", or "GOOD NEWS".'
+        else '5. Pick 1 story ONLY from INDIA_WORLD_TECH -> ribbon_tag "BREAKING NEWS", "TECH & FUTURE", or "GOOD NEWS".'
     )
 
-    return f"""You are Head Editor for @_.star._.boy.___, a Tamil Nadu youth news, Kollywood & cricket Instagram brand built for DM shares, comment debates, and paid brand/movie collaborations.
-Select 5 distinct stories (1 per slot, no duplicate links) matching our exact channel content mix and return ONLY valid JSON: {{"drafts": [...]}}.
+    return f"""You are Head Editor for @_.star._.boy.___.
+Select up to 5 distinct stories (no duplicate links) and return ONLY valid JSON: {{"drafts": [...]}}.
+NEVER mix categories—each slot MUST pull its link ONLY from the specified candidate bucket!
 
-SLOTS TO PICK (5 CARDS TOTAL):
-1. "CINEMA_UPDATE" (from CINEMA_VERIFIED): Official Kollywood / South cinema first look, teaser, trailer, song drop, release date, or box office milestone. Never pick obscure non-Indian festival reviews. Use ribbon_tag "CINEMA UPDATE".
-2. "CINEMA_BUZZ" (from CINEMA_BUZZ or CINEMA_VERIFIED): Hottest Kollywood fan discussion, casting rumor, music director buzz (Yuvan, Anirudh, Sai Abhyankkar), or star clash debate. Use ribbon_tag "CINEMA BUZZ" and frame cautiously ("Fans are buzzing...", "Reports suggest...").
-3. "TN_POLITICS" (from TN_POLITICS_VERIFIED or TN_BUZZ): Strongest Tamil Nadu political clash or rally speech (TVK/Vijay vs DMK/Stalin/Udhayanidhi, ADMK, NTK, BJP). Keep tone neutral & balanced so both sides debate in comments without alienating sponsors. Use "TN POLITICS" or "TN POLITICAL BUZZ".
-4. "SPORTS" (from SPORTS): Most emotional/shareable CSK (Dhoni, Ruturaj, Sanju Samson), IPL, or Team India cricket story. Use "SPORTS UPDATE" or "SPORTS BUZZ".
+SLOTS TO PICK:
+1. Pick 1 story ONLY from CINEMA_VERIFIED -> ribbon_tag MUST be "CINEMA UPDATE".
+2. Pick 1 story ONLY from CINEMA_BUZZ (or a second item from CINEMA_VERIFIED) -> ribbon_tag MUST be "CINEMA BUZZ".
+3. Pick 1 story ONLY from TN_POLITICS_VERIFIED or TN_BUZZ -> ribbon_tag MUST be "TN POLITICS" or "TN POLITICAL BUZZ".
+4. Pick 1 story ONLY from SPORTS -> ribbon_tag MUST be "SPORTS UPDATE" or "SPORTS BUZZ".
 {slot_5_instruction}
 
 STRICT RULES:
-1. Never use the word "VIRAL" in ribbon_tag.
-2. Verified facts -> "CINEMA UPDATE", "TN POLITICS", "TAMIL NADU", "SPORTS UPDATE", "BREAKING NEWS", "TECH & FUTURE", "GOOD NEWS".
-   Rumors/Reddit discussions/unconfirmed buzz -> "CINEMA BUZZ", "TN POLITICAL BUZZ", "SPORTS BUZZ", "WORLD BUZZ", "TRENDING BUZZ".
-3. "source_link": MUST copy the exact non-empty "link" URL from the chosen candidate.
-4. "headline": High-curiosity uppercase 6-11 words (magazine cover style).
-5. "subject_name": Single famous person's full name in the story (e.g., "Vijay", "M. K. Stalin", "Yuvan Shankar Raja", "Ajith Kumar", "Rajinikanth", "Shreyas Iyer", "Shubman Gill", "MS Dhoni").
-6. "ai_visual_scene": Dramatic, text-free cinematic scene description (10-15 words) representing the story's mood/setting (e.g., "Chepauk cricket stadium under dramatic night floodlights with golden sparks, photorealistic editorial photography") used only if no press/Wikipedia photo exists.
-7. "caption": 3 punchy sentences + 1 natural debate/tag-a-friend question (NEVER write the label "Question:") + 5 relevant hashtags including #StarBoyNews.
+1. NEVER use the word "VIRAL" in ribbon_tag.
+2. FACTUAL GROUNDING: Stick strictly to the facts, names, and locations stated in the candidate's title and summary. NEVER invent locations like "Chennai" if a cricket match or event took place elsewhere!
+3. "source_link": Copy the exact non-empty "link" URL from the chosen candidate.
+4. "headline": High-curiosity uppercase 6-11 words.
+5. "subject_name": Single famous person's full name in the story (e.g., "Vijay", "M. K. Stalin", "Yuvan Shankar Raja", "Ajith Kumar", "Rajinikanth", "Shreyas Iyer", "Ashton Turner", "MS Dhoni").
+6. "ai_visual_scene": Dramatic, text-free cinematic scene description (10-15 words) used only if no real photo exists.
+7. "caption": 3 punchy sentences + 1 natural debate question (NEVER write the label "Question:") + 5 relevant hashtags including #StarBoyNews.
 
 CANDIDATES:
 {json.dumps(candidates_by_cat, ensure_ascii=False)}
 
 JSON SCHEMA:
-{{"drafts": [{{"category": "CINEMA_UPDATE", "source_link": "https://...", "ribbon_tag": "CINEMA UPDATE", "headline": "UPPERCASE HEADLINE", "subject_name": "Vijay", "ai_visual_scene": "Dramatic cinema premiere spotlights on dark stage, photorealistic editorial", "caption": "Caption + natural CTA + #hashtags"}}]}}"""
+{{"drafts": [{{"category": "CINEMA_VERIFIED", "source_link": "https://...", "ribbon_tag": "CINEMA UPDATE", "headline": "UPPERCASE HEADLINE", "subject_name": "Vijay", "ai_visual_scene": "Dramatic cinema spotlights on dark stage, photorealistic editorial", "caption": "Caption + natural CTA + #hashtags"}}]}}"""
 
 
 def parse_drafts_json(raw_text: str) -> list:
@@ -315,6 +328,27 @@ def parse_drafts_json(raw_text: str) -> list:
             if isinstance(val, list):
                 return val
     return []
+
+
+def enforce_source_bucket_tags(drafts: list) -> list:
+    """Guarantees a SPORTS link never renders with a CINEMA UPDATE tag (or vice versa)."""
+    fixed = []
+    seen = set()
+    for d in drafts:
+        link = d.get("source_link", "").strip()
+        if not link or link in seen:
+            continue
+        seen.add(link)
+
+        true_bucket = LINK_SOURCE_BUCKET.get(link)
+        if true_bucket and true_bucket in ALLOWED_TAGS_BY_SOURCE:
+            default_tag, allowed_tags = ALLOWED_TAGS_BY_SOURCE[true_bucket]
+            current_tag = d.get("ribbon_tag", "").upper().strip()
+            d["category"] = true_bucket
+            if current_tag not in allowed_tags:
+                d["ribbon_tag"] = default_tag
+        fixed.append(d)
+    return fixed
 
 
 def get_available_groq_models() -> list:
@@ -365,12 +399,12 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
                         model=model_name,
                         contents=prompt,
                         config=types.GenerateContentConfig(
-                            temperature=0.45,
+                            temperature=0.4,
                             max_output_tokens=3200,
                             response_mime_type="application/json",
                         ),
                     )
-                    drafts = parse_drafts_json(response.text or "")
+                    drafts = enforce_source_bucket_tags(parse_drafts_json(response.text or ""))
                     if drafts:
                         return drafts, ""
                 except Exception as e:
@@ -393,7 +427,7 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
                     },
                     json={
                         "model": groq_model,
-                        "temperature": 0.45,
+                        "temperature": 0.4,
                         "max_tokens": 3200,
                         "response_format": {"type": "json_object"},
                         "messages": [
@@ -408,7 +442,7 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
                 )
                 if resp.status_code == 200:
                     content = resp.json()["choices"][0]["message"]["content"]
-                    drafts = parse_drafts_json(content)
+                    drafts = enforce_source_bucket_tags(parse_drafts_json(content))
                     if drafts:
                         return drafts, ""
                     err = f"{groq_model}: empty drafts"
@@ -473,9 +507,9 @@ SUBJECT_ALIASES = {
 }
 
 CATEGORY_AI_SCENES = {
-    "CINEMA_UPDATE": "Dramatic cinema premiere stage with golden spotlights and film camera lens flare, dark moody background, photorealistic magazine cover",
+    "CINEMA_VERIFIED": "Dramatic cinema premiere stage with golden spotlights and film camera lens flare, dark moody background, photorealistic magazine cover",
     "CINEMA_BUZZ": "Kollywood recording studio and cinema projector beam in dark atmospheric room with warm gold rim lighting, photorealistic",
-    "TN_POLITICS": "Chennai iconic skyline and public rally stage under dramatic evening sky with warm golden light, photorealistic editorial photography",
+    "TN_POLITICS_VERIFIED": "Chennai iconic skyline and public rally stage under dramatic evening sky with warm golden light, photorealistic editorial photography",
     "TN_BUZZ": "Vibrant Chennai city twilight street lights and Marina coast atmosphere, moody cinematic dark tones, photorealistic",
     "SPORTS": "Packed cricket stadium under intense night floodlights with golden stadium haze, photorealistic sports magazine photography",
     "INDIA_WORLD_TECH": "Futuristic glowing digital globe and modern metropolitan skyline at night, dark obsidian and gold accents, photorealistic",
@@ -509,7 +543,6 @@ def fetch_article_lead_image(article_url: str) -> Image.Image | None:
     if not article_url or not article_url.startswith("http"):
         return None
 
-    # Layer 1: RSS media / Reddit preview image
     if article_url in FEED_IMAGE_CACHE:
         img = download_valid_image(FEED_IMAGE_CACHE[article_url])
         if img is not None:
@@ -519,7 +552,6 @@ def fetch_article_lead_image(article_url: str) -> Image.Image | None:
     if "reddit.com" in article_url:
         return None
 
-    # Layer 2: Direct article page og:image / twitter:image / JSON-LD
     try:
         resp = requests.get(article_url, headers=HEADERS, timeout=12, allow_redirects=True)
         if resp.status_code != 200:
@@ -608,7 +640,6 @@ def fetch_wikipedia_or_commons_image(subject_name: str) -> Image.Image | None:
 
 
 def generate_ai_editorial_cover(ai_scene: str, category: str) -> Image.Image | None:
-    """Layer 4: Free zero-key AI editorial background via Pollinations Flux when no real photo exists."""
     base_scene = (ai_scene or CATEGORY_AI_SCENES.get(category, "")).strip()
     if not base_scene:
         return None
@@ -637,19 +668,15 @@ def get_cover_photo(draft: dict) -> Image.Image | None:
     category = draft.get("category", "").upper().strip()
     ai_scene = draft.get("ai_visual_scene", "").strip()
 
-    # 1. RSS media / Reddit preview / Article og:image
     img = fetch_article_lead_image(source_link)
-    # 2. Named person/team portrait on Wikipedia or Wikimedia Commons
     if img is None:
         img = fetch_wikipedia_or_commons_image(subject_name)
-    # 3. Keyword match from headline against known players/actors/leaders
     if img is None and headline:
         for key, alias in SUBJECT_ALIASES.items():
             if re.search(rf"\b{re.escape(key)}\b", headline.lower()):
                 img = fetch_wikipedia_or_commons_image(alias)
                 if img is not None:
                     break
-    # 4. Free AI editorial scene cover so high-engagement news is never skipped
     if img is None:
         img = generate_ai_editorial_cover(ai_scene, category)
     return img
