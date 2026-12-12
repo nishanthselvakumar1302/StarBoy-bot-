@@ -43,7 +43,7 @@ PREFERRED_GROQ_MODELS = [
     "moonshotai/kimi-k2-instruct",
 ]
 
-# VERIFIED DIRECT NEWS PUBLISHERS + LIVE KOLLYWOOD & TN BUZZ FEEDS (NO GOOGLE NEWS)
+# VERIFIED DIRECT NEWS PUBLISHERS + LIVE KOLLYWOOD & TN BUZZ FEEDS
 RSS_FEEDS = {
     "TN_VERIFIED": [
         "https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss",
@@ -162,7 +162,6 @@ def fetch_category_candidates(seen_links: set) -> dict:
                     title = getattr(entry, "title", "").strip()
                     raw_summary = re.sub(r"<[^>]+>", " ", getattr(entry, "summary", ""))
                     clean_summary = re.sub(r"\s+", " ", raw_summary).strip()
-                    # Skip Reddit meta/weekly discussion threads
                     if any(skip in title.lower() for skip in ["weekly thread", "megathread", "daily discussion", "mod post"]):
                         continue
                     if link and title and link not in seen_links and not any(x["link"] == link for x in items):
@@ -186,7 +185,7 @@ def fetch_category_candidates(seen_links: set) -> dict:
 # AI EDITORIAL GENERATION (70% VERIFIED NEWS + 30% HIGH-ENGAGEMENT BUZZ)
 # ==============================================================================
 def build_editorial_prompt(candidates_by_cat: dict) -> str:
-    return f"""You are Head Editor for @_.star._.boy.___ (Tamil Nadu & global youth news/culture Instagram built for high shares, comments & brand collaborations).
+    return f"""You are Head Editor for @_.star._.boy.___ (Tamil Nadu & global youth news/culture Instagram).
 Select 6 distinct stories (1 per slot, no duplicate links) and return ONLY valid JSON: {{"drafts": [...]}}.
 
 SLOTS TO PICK:
@@ -201,16 +200,16 @@ STRICT RULES:
 1. Never use the word "VIRAL" in ribbon_tag.
 2. Verified facts -> "TN POLITICS", "TAMIL NADU", "CINEMA UPDATE", "SPORTS UPDATE", "BREAKING NEWS".
    Rumors/fan chatter/unconfirmed buzz -> "TN POLITICAL BUZZ", "CINEMA BUZZ", "SPORTS BUZZ", "WORLD BUZZ", "TRENDING BUZZ".
-3. "headline": High-curiosity uppercase 6-11 words (magazine cover style, never dry).
-4. "subject_name": Single most famous person, team, or place in the story (e.g., "Vijay", "Udhayanidhi Stalin", "M. K. Stalin", "Yuvan Shankar Raja", "Ajith Kumar", "Rajinikanth", "Shubman Gill", "Chennai").
-5. "caption": 3 punchy sentences + 1 debate/CTA question to drive comments + 5 hashtags including #StarBoyNews.
-6. Preserve exact "source_link" from the chosen candidate.
+3. "source_link": MUST copy the exact non-empty "link" URL from the chosen candidate.
+4. "headline": High-curiosity uppercase 6-11 words.
+5. "subject_name": Visually searchable subject (person, animal, team, or landmark—e.g., "Vijay", "M. K. Stalin", "Yuvan Shankar Raja", "Indian leopard", "Shubman Gill", "Chennai").
+6. "caption": 3 punchy sentences + 1 debate/CTA question + 5 hashtags including #StarBoyNews.
 
 CANDIDATES:
 {json.dumps(candidates_by_cat, ensure_ascii=False)}
 
 JSON SCHEMA:
-{{"drafts": [{{"category": "TN_POLITICS", "ribbon_tag": "TN POLITICS", "headline": "UPPERCASE HEADLINE", "subject_name": "Vijay", "caption": "Caption + CTA + #hashtags", "source_link": "https://..."}}]}}"""
+{{"drafts": [{{"category": "TN_POLITICS", "source_link": "https://...", "ribbon_tag": "TN POLITICS", "headline": "UPPERCASE HEADLINE", "subject_name": "Vijay", "caption": "Caption + CTA + #hashtags"}}]}}"""
 
 
 def parse_drafts_json(raw_text: str) -> list:
@@ -276,6 +275,7 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
                         contents=prompt,
                         config=types.GenerateContentConfig(
                             temperature=0.45,
+                            max_output_tokens=3000,
                             response_mime_type="application/json",
                         ),
                     )
@@ -303,17 +303,17 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
                     json={
                         "model": groq_model,
                         "temperature": 0.45,
-                        "max_tokens": 1800,
+                        "max_tokens": 3000,
                         "response_format": {"type": "json_object"},
                         "messages": [
                             {
                                 "role": "system",
-                                "content": "Return ONLY valid JSON with key 'drafts'.",
+                                "content": "Return ONLY complete, valid JSON with key 'drafts'.",
                             },
                             {"role": "user", "content": prompt},
                         ],
                     },
-                    timeout=40,
+                    timeout=45,
                 )
                 if resp.status_code == 200:
                     content = resp.json()["choices"][0]["message"]["content"]
@@ -362,6 +362,9 @@ SUBJECT_ALIASES = {
     "dhoni": "MS Dhoni",
     "ms dhoni": "MS Dhoni",
     "ruturaj": "Ruturaj Gaikwad",
+    "leopard": "Indian leopard",
+    "tiger": "Bengal tiger",
+    "elephant": "Indian elephant",
 }
 
 
@@ -389,7 +392,7 @@ def download_valid_image(img_url: str, min_w: int = 380, min_h: int = 260) -> Im
 
 
 def fetch_article_lead_image(article_url: str) -> Image.Image | None:
-    if not article_url:
+    if not article_url or not article_url.startswith("http"):
         return None
     try:
         resp = requests.get(article_url, headers=HEADERS, timeout=12, allow_redirects=True)
@@ -443,7 +446,7 @@ def fetch_wikipedia_or_commons_image(subject_name: str) -> Image.Image | None:
                     src = page.get(key, {}).get("source", "")
                     img = download_valid_image(src, min_w=320, min_h=280)
                     if img is not None:
-                        print(f"🖼️ Matched Wikipedia portrait for '{normalized}'")
+                        print(f"🖼️ Matched Wikipedia photo for '{normalized}'")
                         return img
     except Exception as e:
         print(f"⚠️ Wikipedia search skipped: {e}")
@@ -478,7 +481,7 @@ def fetch_wikipedia_or_commons_image(subject_name: str) -> Image.Image | None:
     return None
 
 
-def get_cover_photo(article_url: str, subject_name: str, headline: str = "") -> Image.Image:
+def get_cover_photo(article_url: str, subject_name: str, headline: str = "") -> Image.Image | None:
     img = fetch_article_lead_image(article_url)
     if img is None:
         img = fetch_wikipedia_or_commons_image(subject_name)
@@ -488,8 +491,6 @@ def get_cover_photo(article_url: str, subject_name: str, headline: str = "") -> 
                 img = fetch_wikipedia_or_commons_image(alias)
                 if img is not None:
                     break
-    if img is None:
-        img = Image.new("RGB", (1080, 1350), (14, 18, 28))
     return img
 
 
@@ -529,20 +530,26 @@ def fit_cover_top_biased(img: Image.Image, target_w: int = 1080, target_h: int =
         return resized.crop((0, top, target_w, top + target_h))
 
 
-def render_news_card(draft: dict, index: int) -> str:
+def render_news_card(draft: dict, index: int) -> str | None:
     W, H = 1080, 1350
     ribbon_tag = draft.get("ribbon_tag", "BREAKING NEWS").upper().strip()
-    headline = draft.get("headline", "LATEST UPDATE").upper().strip()
+    headline = draft.get("headline", "").upper().strip()
+    source_link = draft.get("source_link", "").strip()
+
+    if not headline or not source_link.startswith("http"):
+        print(f"⚠️ Skipping incomplete draft #{index} (missing headline or source link).")
+        return None
+
+    raw_photo = get_cover_photo(source_link, draft.get("subject_name", ""), headline)
+    if raw_photo is None:
+        print(f"⚠️ Skipping draft #{index} ('{headline}') because no valid cover photo was found.")
+        return None
+
     palette = THEME_PALETTES.get(ribbon_tag, {"accent": (255, 214, 0), "badge_text": (15, 23, 42)})
     accent = palette["accent"]
     badge_text_color = palette["badge_text"]
 
     # 1. Background cover photo
-    raw_photo = get_cover_photo(
-        draft.get("source_link", ""),
-        draft.get("subject_name", ""),
-        headline,
-    )
     canvas = fit_cover_top_biased(raw_photo, W, H)
     canvas = ImageEnhance.Contrast(canvas).enhance(1.08)
 
@@ -677,14 +684,17 @@ def main():
     sent_count = 0
     batch_records = []
 
-    for idx, draft in enumerate(drafts, start=1):
-        card_path = render_news_card(draft, idx)
-        if send_to_telegram(card_path, draft, idx):
+    for draft in drafts:
+        next_idx = sent_count + 1
+        card_path = render_news_card(draft, next_idx)
+        if not card_path:
+            continue
+        if send_to_telegram(card_path, draft, next_idx):
             sent_count += 1
             src = draft.get("source_link", "")
             if src:
                 seen_links.add(src)
-            batch_records.append({"index": idx, **draft})
+            batch_records.append({"index": next_idx, **draft})
         time.sleep(1.5)
 
     with open(PENDING_FILE, "w", encoding="utf-8") as f:
@@ -694,7 +704,7 @@ def main():
     print(f"🚀 Sent {sent_count} category drafts to Telegram!")
 
     if sent_count == 0:
-        short_err = (error_reason or "Unknown reason")[:350]
+        short_err = (error_reason or "No complete drafts with valid cover photos.")[:350]
         notify_telegram_text(
             f"⚠️ STAR BOY run finished with 0 drafts sent.\nReason: {short_err}"
         )
