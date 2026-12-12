@@ -5,7 +5,7 @@ import time
 import textwrap
 from io import BytesIO
 from datetime import datetime
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urljoin
 
 import feedparser
 import requests
@@ -37,25 +37,31 @@ PREFERRED_GROQ_MODELS = [
     "meta-llama/llama-4-maverick-17b-128e-instruct",
     "qwen/qwen3-32b",
     "openai/gpt-oss-120b",
-    "openai/gpt-oss-20b",
 ]
 
+# Hyper-focused feeds for Tamil Nadu Politics, TN News, Kollywood/Cinema, Sports & India/World
 RSS_FEEDS = {
+    "TN_POLITICS": [
+        "https://news.google.com/rss/search?q=(TVK+OR+Vijay+OR+DMK+OR+Stalin+OR+Udhayanidhi+OR+ADMK+OR+Edappadi+OR+Seeman+OR+Annamalai)+Tamil+Nadu+politics&hl=en-IN&gl=IN&ceid=IN:en",
+        "https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss",
+    ],
     "TAMIL_NADU": [
         "https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss",
         "https://timesofindia.indiatimes.com/rssfeeds/2950623.cms",
     ],
     "CINEMA": [
+        "https://news.google.com/rss/search?q=(Kollywood+OR+Tamil+cinema+OR+Yuvan+Shankar+Raja+OR+Anirudh+OR+Rajinikanth+OR+Thalapathy+Vijay+OR+Ajith+OR+Suriya)+trailer+OR+first+look+OR+update&hl=en-IN&gl=IN&ceid=IN:en",
         "https://www.thehindu.com/entertainment/movies/feeder/default.rss",
         "https://timesofindia.indiatimes.com/rssfeeds/1081479906.cms",
-    ],
-    "WORLD_BREAKING": [
-        "https://www.thehindu.com/news/international/feeder/default.rss",
-        "https://feeds.bbci.co.uk/news/world/rss.xml",
     ],
     "SPORTS": [
         "https://www.thehindu.com/sport/feeder/default.rss",
         "https://www.espncricinfo.com/rss/content/story/feeds/0.xml",
+    ],
+    "INDIA_WORLD": [
+        "https://www.thehindu.com/news/national/feeder/default.rss",
+        "https://www.thehindu.com/news/international/feeder/default.rss",
+        "https://feeds.bbci.co.uk/news/world/rss.xml",
     ],
     "GOOD_NEWS": [
         "https://www.thehindu.com/sci-tech/feeder/default.rss",
@@ -64,8 +70,9 @@ RSS_FEEDS = {
 }
 
 THEME_PALETTES = {
+    "TN POLITICS": {"accent": (255, 214, 0), "badge_text": (15, 23, 42)},
+    "TN POLITICAL BUZZ": {"accent": (255, 179, 0), "badge_text": (15, 23, 42)},
     "TAMIL NADU": {"accent": (255, 214, 0), "badge_text": (15, 23, 42)},
-    "TN POLITICAL BUZZ": {"accent": (255, 193, 7), "badge_text": (15, 23, 42)},
     "CINEMA UPDATE": {"accent": (255, 214, 0), "badge_text": (15, 23, 42)},
     "CINEMA BUZZ": {"accent": (255, 179, 0), "badge_text": (15, 23, 42)},
     "BREAKING NEWS": {"accent": (239, 68, 68), "badge_text": (255, 255, 255)},
@@ -80,8 +87,15 @@ HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-    )
+    ),
+    "Accept-Language": "en-US,en;q=0.9",
 }
+
+BAD_IMAGE_KEYWORDS = [
+    "logo", "default", "placeholder", "icon", "avatar", "sprite",
+    "brand", "favicon", "1x1", "pixel", "banner-ad", "google_news",
+    "gstatic", "lh3.googleusercontent.com/J6_coFbogxhRI9iM864NL_liGXvsQp2AupsKei7z0cNNfDvGUmWUy20nuUhkREQyrpY4bEeIBuc",
+]
 
 
 # ==============================================================================
@@ -100,7 +114,7 @@ def load_history() -> set:
 
 
 def save_history(seen_links: set) -> None:
-    trimmed = list(seen_links)[-500:]
+    trimmed = list(seen_links)[-600:]
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
         json.dump(trimmed, f, indent=2, ensure_ascii=False)
 
@@ -116,21 +130,21 @@ def fetch_category_candidates(seen_links: set) -> dict:
         for url in urls:
             try:
                 feed = feedparser.parse(url)
-                for entry in feed.entries[:8]:
+                for entry in feed.entries[:10]:
                     link = getattr(entry, "link", "").strip()
                     title = getattr(entry, "title", "").strip()
                     summary = re.sub(r"<[^>]+>", "", getattr(entry, "summary", "")).strip()
                     if link and title and link not in seen_links:
                         items.append({
                             "title": title,
-                            "summary": summary[:300],
+                            "summary": summary[:320],
                             "link": link,
                         })
-                    if len(items) >= 4:
+                    if len(items) >= 5:
                         break
             except Exception as e:
                 print(f"⚠️ RSS error ({url}): {e}")
-            if len(items) >= 4:
+            if len(items) >= 5:
                 break
         if items:
             collected[category] = items
@@ -142,17 +156,25 @@ def fetch_category_candidates(seen_links: set) -> dict:
 # ==============================================================================
 def build_editorial_prompt(candidates_by_cat: dict) -> str:
     return f"""
-You are the Head Editor for the Instagram news & culture page @_.star._.boy.___.
+You are the Head Editor for @_.star._.boy.___, a fast-moving Tamil Nadu & global youth news/culture Instagram channel.
 Pick the SINGLE strongest, freshest story from each category below and return ONLY valid JSON in the exact object format shown below.
 
-RULES:
+EDITORIAL PRIORITIES:
+- For TN_POLITICS: Prioritize major Tamil Nadu political clashes, TVK (Vijay) vs DMK (MK Stalin / Udhayanidhi), ADMK, NTK, BJP speeches, rallies, or trending political debates.
+- For TAMIL_NADU: Prioritize impactful Chennai / Tamil Nadu state news, weather, civic updates, or trending TN happenings.
+- For CINEMA: Prioritize Kollywood & South Cinema updates—first looks, teasers, trailers, box office milestones, and trending social media moments (e.g., Yuvan Shankar Raja, Anirudh, Vijay, Ajith, Rajinikanth, Suriya).
+- For SPORTS: Prioritize Team India cricket, IPL/CSK updates, and major global sports news.
+- For INDIA_WORLD: Prioritize major Indian national headlines and global breaking news.
+- For GOOD_NEWS: Prioritize inspiring science, space, or uplifting stories.
+
+STRICT RULES:
 1. Never use the word "VIRAL" in any ribbon_tag.
 2. Verified vs. Unverified Rule:
-   - If the story is officially confirmed/factual, use clean tags: "TAMIL NADU", "CINEMA UPDATE", "BREAKING NEWS", "SPORTS UPDATE", or "GOOD NEWS".
-   - If the story is a rumor, speculation, insider buzz, or unconfirmed report, use BUZZ tags: "TN POLITICAL BUZZ", "CINEMA BUZZ", "SPORTS BUZZ", "WORLD BUZZ", or "TRENDING BUZZ" and attribute cautiously ("Reports suggest...", "Buzz indicates...").
+   - Confirmed factual news -> use clean tags: "TN POLITICS", "TAMIL NADU", "CINEMA UPDATE", "SPORTS UPDATE", "BREAKING NEWS", or "GOOD NEWS".
+   - Rumors, insider chatter, unconfirmed reports, or social media speculation -> use BUZZ tags: "TN POLITICAL BUZZ", "CINEMA BUZZ", "SPORTS BUZZ", "WORLD BUZZ", or "TRENDING BUZZ" and attribute cautiously ("Reports suggest...", "Buzz indicates...").
 3. "headline": Punchy uppercase 6-11 words, crisp magazine style.
-4. "image_search_query": Specific person/event name + keywords to find an accurate real photo (e.g., "Rajinikanth Chennai 2026" or "Shubman Gill ODI cricket").
-5. "caption": 3-4 engaging sentences + a tone-matched CTA question at the end + 5 relevant hashtags including #StarBoyNews.
+4. "subject_name": Exact Wikipedia/Wikimedia-searchable name of the main person, team, or place in the story (e.g., "Vijay (actor)", "M. K. Stalin", "Yuvan Shankar Raja", "Shubman Gill", "Vandalur").
+5. "caption": 3-4 engaging sentences + a punchy CTA question at the end + 5 relevant hashtags including #StarBoyNews.
 6. Keep exact "source_link" and "category" from the chosen candidate.
 
 INPUT CANDIDATES:
@@ -162,10 +184,10 @@ OUTPUT JSON FORMAT:
 {{
   "drafts": [
     {{
-      "category": "TAMIL_NADU",
-      "ribbon_tag": "TAMIL NADU",
+      "category": "TN_POLITICS",
+      "ribbon_tag": "TN POLITICS",
       "headline": "UPPERCASE HEADLINE HERE",
-      "image_search_query": "Specific search query for photo",
+      "subject_name": "Exact person or place name",
       "caption": "Engaging Instagram caption with CTA and #hashtags",
       "source_link": "https://..."
     }}
@@ -218,7 +240,6 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
     prompt = build_editorial_prompt(candidates_by_cat)
     last_error = "No valid API key configured (add GROQ_API_KEY or GEMINI_API_KEY)."
 
-    # 1. Try Gemini if configured
     if GEMINI_API_KEY:
         try:
             client = (
@@ -246,7 +267,6 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
         except Exception as e:
             last_error = str(e)
 
-    # 2. Automatic Free-Tier Groq Fallback (with live model discovery + JSON mode)
     if GROQ_API_KEY:
         groq_models = get_available_groq_models()
         for groq_model in groq_models:
@@ -289,62 +309,97 @@ def generate_batch_drafts(candidates_by_cat: dict) -> tuple[list, str]:
 
 
 # ==============================================================================
-# COVER PHOTO FETCHER (BING SUBJECT SEARCH -> ARTICLE OG:IMAGE -> FALLBACK)
+# ACCURATE PHOTO FETCHER (ARTICLE OG:IMAGE FIRST -> WIKIMEDIA COMMONS -> FALLBACK)
 # ==============================================================================
-def fetch_og_image(article_url: str) -> Image.Image | None:
+def is_valid_image_url(url: str) -> bool:
+    if not url or not url.startswith("http"):
+        return False
+    lower = url.lower()
+    return not any(bad in lower for bad in BAD_IMAGE_KEYWORDS)
+
+
+def download_valid_image(img_url: str, min_w: int = 420, min_h: int = 280) -> Image.Image | None:
+    if not is_valid_image_url(img_url):
+        return None
     try:
-        resp = requests.get(article_url, headers=HEADERS, timeout=10)
-        if resp.status_code == 200:
-            match = re.search(
-                r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
-                resp.text,
-                re.IGNORECASE,
-            ) or re.search(
-                r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
-                resp.text,
-                re.IGNORECASE,
-            )
-            if match:
-                img_url = match.group(1).strip()
-                if not any(bad in img_url.lower() for bad in ["logo", "default", "placeholder", "icon"]):
-                    img_resp = requests.get(img_url, headers=HEADERS, timeout=10)
-                    if img_resp.status_code == 200:
-                        img = Image.open(BytesIO(img_resp.content)).convert("RGB")
-                        if img.width >= 400 and img.height >= 300:
-                            return img
+        resp = requests.get(img_url, headers=HEADERS, timeout=12)
+        if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", "").lower():
+            img = Image.open(BytesIO(resp.content)).convert("RGB")
+            if img.width >= min_w and img.height >= min_h:
+                return img
     except Exception:
         pass
     return None
 
 
-def fetch_bing_subject_image(query: str) -> Image.Image | None:
+def fetch_article_lead_image(article_url: str) -> Image.Image | None:
     try:
-        search_url = f"https://www.bing.com/images/search?q={quote_plus(query)}&qft=+filterui:imagesize-large"
-        resp = requests.get(search_url, headers=HEADERS, timeout=10)
-        if resp.status_code == 200:
-            matches = re.findall(r'murl&quot;:&quot;(https?://[^&]+?)&quot;', resp.text)
-            for img_url in matches[:6]:
-                if any(bad in img_url.lower() for bad in ["logo", "vector", "clipart", "shutterstock"]):
-                    continue
-                try:
-                    img_resp = requests.get(img_url, headers=HEADERS, timeout=8)
-                    if img_resp.status_code == 200:
-                        img = Image.open(BytesIO(img_resp.content)).convert("RGB")
-                        if img.width >= 450 and img.height >= 350:
-                            return img
-                except Exception:
-                    continue
-    except Exception:
-        pass
+        resp = requests.get(article_url, headers=HEADERS, timeout=12, allow_redirects=True)
+        if resp.status_code != 200:
+            return None
+        final_url = resp.url
+        html = resp.text
+
+        # Check og:image, twitter:image, and JSON-LD image URLs from the actual news article
+        patterns = [
+            r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
+            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
+            r'<meta[^>]+name=["\']twitter:image["\'][^>]+content=["\']([^"\']+)["\']',
+            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']twitter:image["\']',
+            r'"image"\s*:\s*\[\s*"(https?://[^"]+)"',
+            r'"image"\s*:\s*\{\s*"@type"\s*:\s*"ImageObject"\s*,\s*"url"\s*:\s*"(https?://[^"]+)"',
+        ]
+        for pat in patterns:
+            for match in re.findall(pat, html, re.IGNORECASE):
+                candidate_url = urljoin(final_url, match.strip())
+                img = download_valid_image(candidate_url)
+                if img is not None:
+                    print(f"🖼️ Matched exact article photo: {candidate_url[:70]}...")
+                    return img
+    except Exception as e:
+        print(f"⚠️ Article image fetch skipped: {e}")
     return None
 
 
-def get_cover_photo(article_url: str, search_query: str) -> Image.Image:
-    img = fetch_bing_subject_image(search_query) if search_query else None
+def fetch_wikimedia_subject_image(subject_name: str) -> Image.Image | None:
+    if not subject_name:
+        return None
+    try:
+        api_url = "https://en.wikipedia.org/w/api.php"
+        params = {
+            "action": "query",
+            "format": "json",
+            "generator": "search",
+            "gsrsearch": subject_name,
+            "gsrlimit": 3,
+            "prop": "pageimages",
+            "piprop": "original|thumbnail",
+            "pithumbsize": 1200,
+        }
+        resp = requests.get(api_url, params=params, headers=HEADERS, timeout=10)
+        if resp.status_code == 200:
+            pages = resp.json().get("query", {}).get("pages", {})
+            for page in pages.values():
+                for key in ("original", "thumbnail"):
+                    src = page.get(key, {}).get("source", "")
+                    img = download_valid_image(src, min_w=350, min_h=300)
+                    if img is not None:
+                        print(f"🖼️ Matched Wikimedia subject photo for '{subject_name}'")
+                        return img
+    except Exception as e:
+        print(f"⚠️ Wikimedia search skipped: {e}")
+    return None
+
+
+def get_cover_photo(article_url: str, subject_name: str) -> Image.Image:
+    # 1. Exact press photo from the news article itself
+    img = fetch_article_lead_image(article_url)
+    # 2. Verified real photo of the named politician/actor/cricketer/place via Wikipedia API
     if img is None:
-        img = fetch_og_image(article_url)
+        img = fetch_wikimedia_subject_image(subject_name)
+    # 3. Clean obsidian editorial canvas (never random unrelated stock photos)
     if img is None:
-        img = Image.new("RGB", (1080, 1350), (15, 23, 42))
+        img = Image.new("RGB", (1080, 1350), (14, 18, 28))
     return img
 
 
@@ -393,7 +448,7 @@ def render_news_card(draft: dict, index: int) -> str:
     badge_text_color = palette["badge_text"]
 
     # 1. Background cover photo
-    raw_photo = get_cover_photo(draft.get("source_link", ""), draft.get("image_search_query", ""))
+    raw_photo = get_cover_photo(draft.get("source_link", ""), draft.get("subject_name", ""))
     canvas = fit_cover_top_biased(raw_photo, W, H)
     canvas = ImageEnhance.Contrast(canvas).enhance(1.08)
 
