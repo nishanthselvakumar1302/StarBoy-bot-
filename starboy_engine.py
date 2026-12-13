@@ -1,23 +1,23 @@
 import os
 import re
+import math
 import html
 import json
 import time
-import random
 import calendar
 import textwrap
 from io import BytesIO
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from urllib.parse import quote, urljoin
+from urllib.parse import urljoin
 
 import feedparser
 import requests
 from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageStat
 
 # ==============================================================================
-# CONFIGURATION & SECRETS (HIGH-BUZZ TN & KOLLYWOOD ENGINE)
+# CONFIGURATION & SECRETS (v11: PHOTO-FIRST REAL-TIME TREND ALGORITHM)
 # ==============================================================================
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -28,48 +28,57 @@ PENDING_FILE = "pending_batch.json"
 OUTPUT_DIR = "output_cards"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-MAX_ARTICLE_AGE_HOURS = 36
+# Strict freshness window — only genuinely current news
+MAX_ARTICLE_AGE_HOURS = 18
 
 CARD_WIDTH = 1080
 CARD_HEIGHT = 1080
 
-# Fastest, highest-quota Groq models first (avoids qwen3.8-27b 429 bottleneck)
 PREFERRED_GROQ_MODELS = [
     "meta-llama/llama-4-scout-17b-16e-instruct",
-    "llama-3.1-8b-instant",
     "llama-3.3-70b-versatile",
-    "qwen/qwen3-32b",
+    "llama-3.1-8b-instant",
 ]
 
-# Reject dry administrative/civic filler that kills Instagram engagement
-BORING_NEWS_BLOCKLIST = [
-    "tender", "e-tender", "corrigendum", "gazette", "review meeting held",
-    "collectors instructed", "corporation council", "drainage work", "road laying",
-    "inaugurates building", "foundation stone", "sensitization programme",
-    "awareness camp", "memorandum submitted", "grievance day", "pensioners",
-    "agricultural department", "horticulture", "cooperative society",
+# Live India search spike radar (used strictly to score & boost real-time trends)
+GOOGLE_TRENDS_INDIA_RSS = "https://trends.google.com/trending/rss?geo=IN"
+
+# Blocks evergreen profile pages, old archives, and dry bureaucratic filler
+JUNK_OR_EVERGREEN_PATTERNS = [
+    "auction price", "points table", "schedule 20", "dream11", "fantasy tips",
+    "horoscope", "panchang", "gold rate", "silver rate", "petrol price",
+    "diesel price", "tender", "e-tender", "corrigendum", "gazette",
+    "review meeting held", "grievance day", "awareness camp", "memorandum submitted",
+    "weekly discussion", "megathread", "daily discussion", "mod post",
+    "cricbuzz.com/profiles", "/cricket-schedule/", "/live-cricket-scores/",
 ]
+
+# Reject any headline mentioning an outdated year (kills "IPL 2017", etc.)
+OLD_YEAR_REGEX = re.compile(r"\b(201[0-9]|202[0-5])\b")
 
 TREND_BOOST_KEYWORDS = {
     "rajinikanth", "thalaivar", "kamal", "kamalhaasan", "vijay", "thalapathy",
-    "ajith", "suriya", "suriya 49", "s49", "dhanush", "sivakarthikeyan", "str",
-    "simbu", "karthi", "vikram", "jayam ravi", "ravi mohan", "vijay sethupathi",
-    "anirudh", "yuvan", "ar rahman", "sai abhyankkar", "gv prakash", "adhi",
-    "lokesh", "nelson", "atlee", "vetrimaaran", "arun matheswaran", "premkumar",
-    "sandeep reddy vanga", "rj balaji", "santhanam", "nayanthara", "trisha",
-    "sreeleela", "samantha", "sai pallavi", "dharman", "arasan", "coolie",
-    "jana nayagan", "good bad ugly", "karuppu", "raaka", "96 part 2",
-    "teaser", "trailer", "first look", "poster", "audio launch", "cameo",
-    "tweet", "posted", "shares", "confirms", "reveals", "sets of",
+    "ajith", "suriya", "dhanush", "sivakarthikeyan", "simbu", "str", "karthi",
+    "vikram", "vijay sethupathi", "anirudh", "yuvan", "ar rahman", "gv prakash",
+    "lokesh", "nelson", "atlee", "vetrimaaran", "nayanthara", "trisha",
+    "samantha", "sai pallavi", "teaser", "trailer", "first look", "glimpse",
+    "poster", "audio launch", "cameo", "box office", "release date",
     "tvk", "stalin", "dmk", "udhayanidhi", "edappadi", "admk", "aiadmk",
-    "seeman", "ntk", "annamalai", "bjp", "chennai", "tamil nadu", "vandalur",
-    "tiger", "t37", "holiday", "rain", "cyclone", "imd", "school", "college",
-    "bail", "supreme court", "high court", "arrest", "viral", "shocking",
+    "seeman", "ntk", "annamalai", "chennai", "tamil nadu", "coimbatore",
+    "madurai", "vandalur", "holiday", "rain", "cyclone", "school", "college",
     "dhoni", "csk", "ruturaj", "sanju samson", "kohli", "rohit", "shubman",
-    "ishan kishan", "shreyas", "siraj", "bumrah", "hardik", "ipl", "chepauk",
-    "world cup", "ind vs", "india vs",
+    "ishan kishan", "shreyas", "bumrah", "hardik", "ipl", "chepauk", "ind vs",
+    "isro", "openai", "gemini", "apple", "whatsapp", "telegram", "youtube",
 }
 
+# Key public figures capped at MAX 1 card per batch so one topic never floods your feed
+ENTITY_CAP_KEYS = [
+    "rajinikanth", "vijay", "ajith", "kamal", "suriya", "dhanush", "sivakarthikeyan",
+    "stalin", "udhayanidhi", "edappadi", "seeman", "annamalai", "modi",
+    "dhoni", "kohli", "rohit", "sanju samson", "shubman", "ishan kishan",
+]
+
+# DIRECT PUBLISHER FEEDS ONLY (No news.google.com redirects -> 100% real article photos & dates)
 CATEGORY_CONFIG = {
     "CINEMA": {
         "label": "Kollywood & South Cinema",
@@ -82,7 +91,7 @@ CATEGORY_CONFIG = {
             "https://www.pinkvilla.com/rss/south.xml",
             "https://www.123telugu.com/feed",
             "https://indianexpress.com/section/entertainment/tamil/feed/",
-            "https://news.google.com/rss/search?q=Kollywood+OR+Rajinikanth+OR+Thalapathy+Vijay+OR+Ajith+OR+Suriya+OR+Dhanush+when:1d&hl=en-IN&gl=IN&ceid=IN:en",
+            "https://www.hindustantimes.com/feeds/rss/entertainment/rssfeed.xml",
             "https://www.youtube.com/feeds/videos.xml?channel_id=UCn4rEMqKtwBQ6-oEwbd4PcA",
             "https://www.youtube.com/feeds/videos.xml?channel_id=UC4zWG9LccdWGUlF77LZ8toA",
             "https://www.youtube.com/feeds/videos.xml?channel_id=UCBnxEdpoZhmSCGU1Qz_2cQA",
@@ -91,24 +100,21 @@ CATEGORY_CONFIG = {
         "default_tag": "CINEMA UPDATE",
         "allowed_tags": ["CINEMA UPDATE", "CINEMA BUZZ"],
         "hashtags": "#Kollywood #TamilCinema #CinemaUpdate #StarBoyNews #Chennai",
-        "ai_scene": "Dramatic Kollywood cinema premiere stage with golden spotlights and camera lens flare, dark moody obsidian background, photorealistic",
     },
     "TAMIL_NADU": {
-        "label": "Tamil Nadu Viral, Politics & Chennai Buzz",
+        "label": "Tamil Nadu Politics & City",
         "max_cards": 4,
         "rss": [
-            "https://news.google.com/rss/search?q=(Tamil+Nadu+OR+Chennai+OR+TVK+Vijay+OR+MK+Stalin+OR+Udhayanidhi+OR+Annamalai+OR+Seeman+OR+Vandalur)+when:1d&hl=en-IN&gl=IN&ceid=IN:en",
-            "https://news.google.com/rss/search?q=(Chennai+rain+OR+school+holiday+OR+Tamil+Nadu+viral+OR+Coimbatore+OR+Madurai)+when:1d&hl=en-IN&gl=IN&ceid=IN:en",
             "https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss",
             "https://www.thehindu.com/news/cities/chennai/feeder/default.rss",
             "https://timesofindia.indiatimes.com/rssfeeds/2950623.cms",
-            "https://www.dinamalar.com/rss_feed.asp",
+            "https://indianexpress.com/section/cities/chennai/feed/",
+            "https://www.hindustantimes.com/feeds/rss/trending/rssfeed.xml",
         ],
         "reddit": ["TamilNadu", "Chennai"],
         "default_tag": "TAMIL NADU",
         "allowed_tags": ["TN POLITICS", "TAMIL NADU", "TN POLITICAL BUZZ"],
         "hashtags": "#TamilNadu #Chennai #TNNews #StarBoyNews #TNPolitics",
-        "ai_scene": "Chennai iconic skyline and public rally stage under dramatic evening sky with warm golden light, photorealistic editorial photography",
     },
     "SPORTS": {
         "label": "Cricket & Sports",
@@ -116,27 +122,26 @@ CATEGORY_CONFIG = {
         "rss": [
             "https://www.espncricinfo.com/rss/content/story/feeds/0.xml",
             "https://www.thehindu.com/sport/cricket/feeder/default.rss",
-            "https://news.google.com/rss/search?q=(CSK+OR+MS+Dhoni+OR+Sanju+Samson+OR+Team+India+OR+IPL+2027)+when:1d&hl=en-IN&gl=IN&ceid=IN:en",
+            "https://www.hindustantimes.com/feeds/rss/sports/rssfeed.xml",
         ],
         "reddit": ["Cricket", "csk"],
         "default_tag": "SPORTS UPDATE",
         "allowed_tags": ["SPORTS UPDATE", "SPORTS BUZZ"],
         "hashtags": "#Cricket #CSK #TeamIndia #SportsUpdate #StarBoyNews",
-        "ai_scene": "Packed cricket stadium under intense night floodlights with golden stadium haze, photorealistic sports magazine photography",
     },
     "INDIA_WORLD": {
         "label": "Viral India, World & Tech",
         "max_cards": 2,
         "rss": [
+            "https://www.indiatoday.in/rss/1206578",
+            "https://www.hindustantimes.com/feeds/rss/technology/rssfeed.xml",
             "https://www.thehindu.com/sci-tech/technology/feeder/default.rss",
             "https://feeds.bbci.co.uk/news/world/rss.xml",
-            "https://news.google.com/rss/search?q=(India+viral+OR+ISRO+OR+AI+launch+OR+world+breaking+news)+when:1d&hl=en-IN&gl=IN&ceid=IN:en",
         ],
         "reddit": ["india"],
         "default_tag": "BREAKING NEWS",
         "allowed_tags": ["BREAKING NEWS", "TECH & FUTURE", "GOOD NEWS", "WORLD BUZZ"],
         "hashtags": "#BreakingNews #IndiaNews #TechNews #StarBoyNews #TrendingNow",
-        "ai_scene": "Futuristic glowing digital globe and modern metropolitan skyline at night, dark obsidian and gold accents, photorealistic",
     },
 }
 
@@ -165,7 +170,7 @@ HEADERS = {
 }
 
 REDDIT_HEADERS = {
-    "User-Agent": "linux:starboy-news-engine:v10.0 (by /u/starboy_tn_media)",
+    "User-Agent": "linux:starboy-news-engine:v11.0 (by /u/starboy_tn_media)",
     "Accept": "application/json",
 }
 
@@ -173,16 +178,21 @@ BAD_IMAGE_KEYWORDS = [
     "logo", "default", "placeholder", "icon", "avatar", "sprite",
     "brand", "favicon", "1x1", "pixel", "banner-ad", "gstatic",
     "redditstatic", "redditmedia.com/avatars", "styles.redditmedia",
-    "th-online", "thehindu.com/theme", "static/theme", "no-image", "fallback",
+    "th-online", "thehindu.com/theme", "static/theme", "no-image",
+    "fallback", "default-img", "share-default", "social-default",
     "lh3.googleusercontent.com",
 ]
 
-FEED_IMAGE_CACHE: dict[str, str] = {}
-LINK_SOURCE_BUCKET: dict[str, str] = {}
+STOP_WORDS = {
+    "with", "from", "that", "this", "after", "over", "into", "says", "will",
+    "have", "news", "video", "official", "tamil", "nadu", "india", "today",
+    "latest", "update", "watch", "here", "what", "when", "where", "about",
+    "their", "been", "were", "more", "than", "first", "just", "report",
+}
 
 
 # ==============================================================================
-# HISTORY & FRESHNESS HELPERS
+# HISTORY & STRICT FRESHNESS HELPERS
 # ==============================================================================
 def load_history() -> set:
     if os.path.exists(HISTORY_FILE):
@@ -202,16 +212,21 @@ def save_history(seen_links: set) -> None:
         json.dump(trimmed, f, indent=2, ensure_ascii=False)
 
 
-def get_entry_age_hours(entry) -> float:
+def get_strict_entry_age_hours(entry) -> float | None:
+    """Returns exact age in hours, or None if no valid timestamp exists (strictly drops undated archives)."""
     published_struct = getattr(entry, "published_parsed", None) or getattr(entry, "updated_parsed", None)
     if not published_struct:
-        return 8.0
+        return None
     try:
         pub_ts = calendar.timegm(published_struct)
         now_ts = datetime.now(timezone.utc).timestamp()
-        return max(0.0, (now_ts - pub_ts) / 3600.0)
+        age_hours = (now_ts - pub_ts) / 3600.0
+        # Reject future-dated glitches (>2h ahead) or stale items
+        if age_hours < -2.0 or age_hours > MAX_ARTICLE_AGE_HOURS:
+            return None
+        return max(0.0, age_hours)
     except Exception:
-        return 8.0
+        return None
 
 
 def extract_rss_entry_image(entry, base_url: str) -> str:
@@ -242,28 +257,27 @@ def extract_rss_entry_image(entry, base_url: str) -> str:
     return ""
 
 
+def tokenize_title(text: str) -> set[str]:
+    return set(re.findall(r"\b[a-z]{4,}\b", text.lower())) - STOP_WORDS
+
+
 # ==============================================================================
-# PARALLEL RSS & REDDIT TREND ENGINE
+# STAGE 1: LIVE GOOGLE TRENDS INDIA RADAR + DIRECT PARALLEL FETCH
 # ==============================================================================
-def score_trend_velocity(item: dict, cross_source_tokens: Counter) -> float:
-    title_lower = item["title"].lower()
-    score = item.get("base_engagement", 0.0)
-
-    for kw in TREND_BOOST_KEYWORDS:
-        if kw in title_lower:
-            score += 32.0
-
-    if any(q in title_lower for q in ["'", "\"", "says", "reveals", "confirms", "slams", "warns", "shares", "viral", "captured", "escapes"]):
-        score += 26.0
-
-    words = set(re.findall(r"\b[a-z]{4,}\b", title_lower))
-    for w in words:
-        if cross_source_tokens[w] >= 2:
-            score += 20.0 * (cross_source_tokens[w] - 1)
-
-    age_hours = item.get("age_hours", 8.0)
-    score += max(0.0, (MAX_ARTICLE_AGE_HOURS - age_hours) * 1.4)
-    return score
+def fetch_live_google_trends_tokens() -> set[str]:
+    """Fetches real-time spiking search keywords across India right now."""
+    trend_tokens: set[str] = set()
+    try:
+        resp = requests.get(GOOGLE_TRENDS_INDIA_RSS, headers=HEADERS, timeout=7)
+        if resp.status_code == 200:
+            feed = feedparser.parse(resp.content)
+            for entry in feed.entries[:30]:
+                t = html.unescape(getattr(entry, "title", ""))
+                trend_tokens.update(tokenize_title(t))
+        print(f"📡 Live Google Trends India Radar loaded {len(trend_tokens)} spiking keywords.")
+    except Exception as e:
+        print(f"⚠️ Trends radar skipped: {e}")
+    return trend_tokens
 
 
 def _fetch_single_rss(url: str) -> list[dict]:
@@ -271,18 +285,24 @@ def _fetch_single_rss(url: str) -> list[dict]:
     try:
         resp = requests.get(url, headers=HEADERS, timeout=7)
         feed = feedparser.parse(resp.content)
-        for entry in feed.entries[:16]:
-            age_hours = get_entry_age_hours(entry)
-            if age_hours > MAX_ARTICLE_AGE_HOURS:
+        for entry in feed.entries[:18]:
+            age_hours = get_strict_entry_age_hours(entry)
+            if age_hours is None:
                 continue
+
             link = getattr(entry, "link", "").strip()
             title = html.unescape(getattr(entry, "title", "")).strip()
-            title_lower = title.lower()
-
-            if any(b in title_lower for b in BORING_NEWS_BLOCKLIST):
+            if not link or not title or "news.google.com" in link:
                 continue
 
-            if "youtube.com" in link and not any(
+            title_lower = title.lower()
+            link_lower = link.lower()
+            if OLD_YEAR_REGEX.search(title):
+                continue
+            if any(p in title_lower or p in link_lower for p in JUNK_OR_EVERGREEN_PATTERNS):
+                continue
+
+            if "youtube.com" in link_lower and not any(
                 k in title_lower for k in ["teaser", "trailer", "first look", "glimpse", "promo", "official", "song", "lyrical", "speech"]
             ):
                 continue
@@ -290,15 +310,14 @@ def _fetch_single_rss(url: str) -> list[dict]:
             raw_summary = re.sub(r"<[^>]+>", " ", getattr(entry, "summary", ""))
             clean_summary = re.sub(r"\s+", " ", html.unescape(raw_summary)).strip()
 
-            if link and title:
-                results.append({
-                    "title": title[:140],
-                    "summary": clean_summary[:110],
-                    "link": link,
-                    "age_hours": age_hours,
-                    "base_engagement": 22.0 if "youtube.com" in link else 14.0,
-                    "img": extract_rss_entry_image(entry, link),
-                })
+            results.append({
+                "title": title[:150],
+                "summary": clean_summary[:140],
+                "link": link,
+                "age_hours": age_hours,
+                "base_engagement": 22.0 if "youtube.com" in link_lower else 14.0,
+                "rss_img": extract_rss_entry_image(entry, link),
+            })
     except Exception:
         pass
     return results
@@ -318,35 +337,40 @@ def _fetch_single_subreddit(sub: str, limit: int = 6) -> list[dict]:
             if post.get("stickied") or post.get("over_18"):
                 continue
             created_utc = post.get("created_utc", 0)
-            age_hours = ((now_ts - created_utc) / 3600.0) if created_utc else 8.0
-            if age_hours > MAX_ARTICLE_AGE_HOURS:
+            if not created_utc:
+                continue
+            age_hours = (now_ts - created_utc) / 3600.0
+            if age_hours < 0 or age_hours > MAX_ARTICLE_AGE_HOURS:
                 continue
 
             upvotes = post.get("score", 0)
             comments = post.get("num_comments", 0)
-            if upvotes < 20 and comments < 6:
+            if upvotes < 30 and comments < 10:
                 continue
 
             title = html.unescape(post.get("title", "")).strip()
             permalink = f"https://www.reddit.com{post.get('permalink', '')}".strip()
-            if not title or not permalink:
+            if not title or not permalink or OLD_YEAR_REGEX.search(title):
                 continue
-            if any(skip in title.lower() for skip in ["weekly", "megathread", "daily discussion", "mod post", "trailer thread"]):
+            if any(p in title.lower() for p in JUNK_OR_EVERGREEN_PATTERNS):
                 continue
 
+            # Only accept Reddit posts that actually have a real embedded photo
             raw_img_url = ""
             preview_images = post.get("preview", {}).get("images", [])
             if preview_images:
                 raw_img_url = html.unescape(preview_images[0].get("source", {}).get("url", ""))
+            if not raw_img_url.startswith("http"):
+                continue
 
-            engagement_points = min(240.0, (upvotes * 0.5) + (comments * 1.8))
+            engagement_points = min(220.0, (upvotes * 0.45) + (comments * 1.6))
             items.append({
-                "title": title[:140],
-                "summary": f"Trending on r/{sub} ({upvotes} upvotes, {comments} comments).",
+                "title": title[:150],
+                "summary": f"Buzzing on r/{sub} ({upvotes} upvotes, {comments} comments).",
                 "link": permalink,
                 "age_hours": age_hours,
                 "base_engagement": engagement_points,
-                "img": raw_img_url if raw_img_url.startswith("http") else "",
+                "rss_img": raw_img_url,
             })
     except Exception:
         pass
@@ -355,8 +379,170 @@ def _fetch_single_subreddit(sub: str, limit: int = 6) -> list[dict]:
     return items[:limit]
 
 
-def fetch_all_categories_parallel(seen_links: set) -> dict[str, list]:
-    print("⚡ Fetching all RSS, Google News TN, YouTube & Reddit feeds in parallel...")
+# ==============================================================================
+# STAGE 2 & 3: VELOCITY SCORING + EVENT CLUSTERING (ZERO DUPLICATE STORIES)
+# ==============================================================================
+def score_item_velocity(item: dict, cross_source_tokens: Counter, live_trends: set[str]) -> float:
+    title_lower = item["title"].lower()
+    tokens = tokenize_title(item["title"])
+
+    # 1. Exponential recency decay (stories < 6h old score dramatically higher)
+    recency_score = 100.0 * math.exp(-item["age_hours"] / 7.0)
+
+    # 2. Live Google Trends India search spike boost
+    trend_hits = len(tokens & live_trends)
+    trends_boost = 55.0 * min(3, trend_hits)
+
+    # 3. Cross-publisher consensus (multiple outlets reporting the same breaking story)
+    consensus_boost = sum(28.0 for w in tokens if cross_source_tokens[w] >= 2)
+
+    # 4. Domain & quote engagement boost
+    kw_boost = sum(22.0 for kw in TREND_BOOST_KEYWORDS if kw in title_lower)
+    quote_boost = 24.0 if any(q in title_lower for q in ["'", "\"", "says", "reveals", "confirms", "slams", "warns"]) else 0.0
+
+    return round(recency_score + trends_boost + consensus_boost + kw_boost + quote_boost + item["base_engagement"], 1)
+
+
+def is_same_event(title_a: str, title_b: str) -> bool:
+    """Jaccard token overlap check to block duplicate stories from different portals."""
+    tok_a = tokenize_title(title_a)
+    tok_b = tokenize_title(title_b)
+    if not tok_a or not tok_b:
+        return False
+    inter = len(tok_a & tok_b)
+    union = len(tok_a | tok_b)
+    return (inter / union) >= 0.34 or inter >= 3
+
+
+def cluster_and_dedupe_candidates(ranked_items: list[dict], max_keep: int) -> list[dict]:
+    selected = []
+    entity_counts: Counter = Counter()
+
+    for item in ranked_items:
+        title_lower = item["title"].lower()
+
+        # Skip if same story already picked
+        if any(is_same_event(item["title"], prev["title"]) for prev in selected):
+            continue
+
+        # Cap repeated coverage of the same celebrity/politician in a single batch
+        matched_entities = [ent for ent in ENTITY_CAP_KEYS if re.search(rf"\b{re.escape(ent)}\b", title_lower)]
+        if any(entity_counts[ent] >= 1 for ent in matched_entities):
+            continue
+
+        selected.append(item)
+        for ent in matched_entities:
+            entity_counts[ent] += 1
+
+        if len(selected) >= max_keep:
+            break
+    return selected
+
+
+# ==============================================================================
+# STAGE 4: STRICT ARTICLE-PHOTO-ONLY VERIFICATION (ZERO WIKIPEDIA / ZERO AI)
+# ==============================================================================
+def is_valid_image_url(url: str) -> bool:
+    if not url or not url.startswith("http"):
+        return False
+    lower = url.lower()
+    if lower.endswith((".svg", ".gif", ".ico")):
+        return False
+    return not any(bad in lower for bad in BAD_IMAGE_KEYWORDS)
+
+
+def is_blank_or_monochrome_graphic(img: Image.Image) -> bool:
+    """Rejects flat greyscale crests, logos, and washed-out publisher placeholders."""
+    hsv = img.convert("HSV")
+    s_channel = list(hsv.getdata(1))
+    avg_saturation = sum(s_channel) / max(1, len(s_channel))
+
+    l_channel = list(img.convert("L").getdata())
+    near_white_ratio = sum(1 for px in l_channel if px > 225) / max(1, len(l_channel))
+    near_black_ratio = sum(1 for px in l_channel if px < 18) / max(1, len(l_channel))
+
+    if avg_saturation < 14.0 and near_white_ratio > 0.50:
+        return True
+    if near_white_ratio > 0.85 or near_black_ratio > 0.88:
+        return True
+    return False
+
+
+def compute_image_ahash(img: Image.Image) -> str:
+    """Fast 64-bit perceptual hash to guarantee zero duplicate photos in a batch."""
+    small = img.convert("L").resize((8, 8), Image.Resampling.BILINEAR)
+    pixels = list(small.getdata())
+    avg = sum(pixels) / 64.0
+    return "".join("1" if p > avg else "0" for p in pixels)
+
+
+def download_verified_article_image(img_url: str, min_w: int = 480, min_h: int = 300) -> Image.Image | None:
+    if not is_valid_image_url(img_url):
+        return None
+    try:
+        resp = requests.get(img_url, headers=HEADERS, timeout=8)
+        if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", "").lower():
+            img = Image.open(BytesIO(resp.content)).convert("RGB")
+            if img.width >= min_w and img.height >= min_h:
+                aspect = img.width / img.height
+                # Reject ultra-thin ad strips or tall vertical banners
+                if 0.65 <= aspect <= 2.4 and not is_blank_or_monochrome_graphic(img):
+                    return img
+    except Exception:
+        pass
+    return None
+
+
+def fetch_exact_article_photo(item: dict) -> Image.Image | None:
+    """ONLY accepts a verified, high-res photo from the exact article itself. Zero Wikipedia/AI fallbacks."""
+    rss_img = item.get("rss_img", "").strip()
+    if rss_img:
+        img = download_verified_article_image(rss_img)
+        if img is None and "maxresdefault.jpg" in rss_img:
+            img = download_verified_article_image(rss_img.replace("maxresdefault.jpg", "hqdefault.jpg"))
+        if img is not None:
+            return img
+
+    article_url = item["link"]
+    if "reddit.com" in article_url or "youtube.com" in article_url:
+        return None
+
+    try:
+        resp = requests.get(article_url, headers=HEADERS, timeout=8, allow_redirects=True)
+        if resp.status_code != 200:
+            return None
+        final_url = resp.url
+        html_text = resp.text
+
+        patterns = [
+            r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
+            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
+            r'<meta[^>]+name=["\']twitter:image["\'][^>]+content=["\']([^"\']+)["\']',
+            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']twitter:image["\']',
+            r'"image"\s*:\s*\{\s*"@type"\s*:\s*"ImageObject"\s*,\s*"url"\s*:\s*"(https?://[^"]+)"',
+        ]
+        for pat in patterns:
+            for match in re.findall(pat, html_text, re.IGNORECASE):
+                candidate_url = urljoin(final_url, match.strip())
+                img = download_verified_article_image(candidate_url)
+                if img is not None:
+                    return img
+    except Exception:
+        pass
+    return None
+
+
+def discover_photo_verified_stories(seen_links: set) -> tuple[list[dict], dict[str, Image.Image]]:
+    """
+    Runs the full Photo-First Trend Pipeline:
+    1. Fetch live Google Trends India radar + all direct RSS/Reddit feeds in parallel
+    2. Score by exponential recency + live search spikes + cross-source consensus
+    3. Cluster & remove duplicate events / repeated celebrity topics
+    4. Download & verify exact article photos in parallel (discard any story without a real photo!)
+    """
+    live_trends = fetch_live_google_trends_tokens()
+    print("⚡ Scanning direct publisher RSS, YouTube & Reddit feeds in parallel...")
+
     tasks = []
     with ThreadPoolExecutor(max_workers=14) as executor:
         for cat_key, cfg in CATEGORY_CONFIG.items():
@@ -367,79 +553,93 @@ def fetch_all_categories_parallel(seen_links: set) -> dict[str, list]:
 
     grouped_raw: dict[str, list] = {k: [] for k in CATEGORY_CONFIG}
     seen_batch_links = set(seen_links)
-    seen_titles_prefix = set()
+    all_titles_tokens: Counter = Counter()
 
     for cat_key, future in tasks:
         for item in future.result():
             link = item["link"]
-            title_prefix = re.sub(r"[^a-z0-9]", "", item["title"].lower())[:42]
-            if link in seen_batch_links or title_prefix in seen_titles_prefix:
+            if link in seen_batch_links:
                 continue
             seen_batch_links.add(link)
-            seen_titles_prefix.add(title_prefix)
-            if item.get("img"):
-                FEED_IMAGE_CACHE[link] = item["img"]
-            LINK_SOURCE_BUCKET[link] = cat_key
+            item["category"] = cat_key
             grouped_raw[cat_key].append(item)
+            for w in tokenize_title(item["title"]):
+                all_titles_tokens[w] += 1
 
-    ranked_by_cat: dict[str, list] = {}
-    stop_words = {"with", "from", "that", "this", "after", "over", "into", "says", "will", "have", "news", "video", "official", "tamil", "nadu"}
-
+    # Rank & cluster top 2.5x candidates per category so photo-skipping still fills every slot
+    photo_check_pool: list[dict] = []
     for cat_key, raw_items in grouped_raw.items():
-        token_counts: Counter = Counter()
         for it in raw_items:
-            words = set(re.findall(r"\b[a-z]{4,}\b", it["title"].lower())) - stop_words
-            for w in words:
-                token_counts[w] += 1
-
-        for it in raw_items:
-            it["trend_score"] = round(score_trend_velocity(it, token_counts), 1)
+            it["trend_score"] = score_item_velocity(it, all_titles_tokens, live_trends)
         raw_items.sort(key=lambda x: x["trend_score"], reverse=True)
+        clustered = cluster_and_dedupe_candidates(raw_items, max_keep=CATEGORY_CONFIG[cat_key]["max_cards"] * 3)
+        photo_check_pool.extend(clustered)
 
-        limit = CATEGORY_CONFIG[cat_key]["max_cards"] + 2
-        ranked_by_cat[cat_key] = [
-            {
-                "title": x["title"],
-                "summary": x["summary"],
-                "link": x["link"],
-            }
-            for x in raw_items[:limit]
-        ]
-    return ranked_by_cat
+    if not photo_check_pool:
+        return [], {}
+
+    print(f"🖼️ Pre-verifying exact article photos for {len(photo_check_pool)} top fresh stories...")
+    with ThreadPoolExecutor(max_workers=10) as img_exec:
+        fetched_photos = list(img_exec.map(fetch_exact_article_photo, photo_check_pool))
+
+    verified_stories: list[dict] = []
+    photo_map: dict[str, Image.Image] = {}
+    used_hashes: set[str] = set()
+    cat_counts: Counter = Counter()
+    global_selected_titles: list[str] = []
+
+    for item, img in zip(photo_check_pool, fetched_photos):
+        if img is None:
+            continue
+        cat_key = item["category"]
+        if cat_counts[cat_key] >= CATEGORY_CONFIG[cat_key]["max_cards"]:
+            continue
+        if any(is_same_event(item["title"], prev_t) for prev_t in global_selected_titles):
+            continue
+
+        img_hash = compute_image_ahash(img)
+        if img_hash in used_hashes:
+            continue
+
+        used_hashes.add(img_hash)
+        cat_counts[cat_key] += 1
+        global_selected_titles.append(item["title"])
+        photo_map[item["link"]] = img
+        verified_stories.append({
+            "category": cat_key,
+            "title": item["title"],
+            "summary": item["summary"],
+            "link": item["link"],
+            "age_hours": round(item["age_hours"], 1),
+        })
+
+    print(f"✅ {len(verified_stories)} fresh, photo-verified, deduplicated stories ready for editorial rewrite.")
+    return verified_stories, photo_map
 
 
 # ==============================================================================
-# GROQ EDITORIAL ENGINE + SMART FALLBACK
+# STAGE 5: COMPACT GROQ REWRITER + CLEAN FALLBACK
 # ==============================================================================
-def build_batched_prompt(ranked_by_cat: dict[str, list]) -> str:
-    return f"""You are Head Viral Editor for @_.star._.boy.___ (a fast-paced Tamil Nadu youth, Kollywood & cricket Instagram magazine).
-Pick ONLY the most viral, youth-engaging stories from CANDIDATES below (up to 4 CINEMA, 4 TAMIL_NADU, 2 SPORTS, 2 INDIA_WORLD) and return ONLY valid JSON: {{"drafts": [...]}}.
+def build_rewrite_prompt(verified_stories: list[dict]) -> str:
+    return f"""You are Head Editor for @_.star._.boy.___ (a viral Tamil Nadu, Kollywood & Cricket Instagram magazine).
+Rewrite ALL {len(verified_stories)} photo-verified breaking stories below into punchy magazine cards and return ONLY valid JSON: {{"drafts": [...]}}.
 
-EDITORIAL VOICE & SELECTION RULES:
-- TRANSLATE TAMIL TO ENGLISH: If any candidate title/summary is in Tamil script, translate and rewrite it into crisp, punchy English!
-- CINEMA: Prioritize star/director quotes (`"QUOTE" - SPEAKER NAME`), official first-look posters, cameo reveals, or viral Kollywood fan buzz.
-- TAMIL_NADU: Pick ONLY high-buzz TN youth/viral stories—TVK Vijay vs DMK/Stalin/Udhayanidhi/ADMK/NTK political punches, viral rescues/wildlife (like Vandalur tiger), weather/school holidays, or major Chennai/TN breaking events. REJECT dull routine speeches or minor civic notices!
-- SPORTS: Pick CSK/Dhoni/Sanju Samson buzz, Team India highlights, or big cricket records.
-- INDIA_WORLD: Pick major national breakthroughs, ISRO/AI launches, or huge global viral stories.
+RULES:
+1. Keep every story's exact `source_link` and `category` from the input.
+2. `ribbon_tag` MUST be from the category's allowed tags:
+   - CINEMA: "CINEMA UPDATE" (verified) or "CINEMA BUZZ" (reddit.com only)
+   - TAMIL_NADU: "TN POLITICS", "TAMIL NADU" (verified), or "TN POLITICAL BUZZ" (reddit.com only)
+   - SPORTS: "SPORTS UPDATE" (verified) or "SPORTS BUZZ" (reddit.com only)
+   - INDIA_WORLD: "BREAKING NEWS", "TECH & FUTURE", "GOOD NEWS" (verified), or "WORLD BUZZ" (reddit.com only)
+3. `headline`: Crisp uppercase 6-11 words. NEVER include publisher names (like "- The Hindu" or "- Times of India"). If it's a star quote, use `"QUOTE" - SPEAKER`.
+4. `caption`: 2 energetic hook sentences grounded strictly in the facts + 1 natural fan debate question + `"Follow @_.star._.boy.___ for instant TN & Cinema alerts ⚡"` + 5 relevant hashtags including #StarBoyNews.
+5. Never invent facts. Translate any non-English title cleanly into punchy English.
 
-STRICT FORMAT RULES:
-1. Allowed `ribbon_tag` by category:
-   - CINEMA: "CINEMA UPDATE", "CINEMA BUZZ"
-   - TAMIL_NADU: "TN POLITICS", "TAMIL NADU", "TN POLITICAL BUZZ"
-   - SPORTS: "SPORTS UPDATE", "SPORTS BUZZ"
-   - INDIA_WORLD: "BREAKING NEWS", "TECH & FUTURE", "GOOD NEWS", "WORLD BUZZ"
-2. VERIFIED VS BUZZ: Never use a `BUZZ` tag on verified news sites—use `BUZZ` tags ONLY for `reddit.com` links.
-3. `source_link`: Exact URL from candidate.
-4. `headline`: High-curiosity uppercase 6-11 words (magazine cover style).
-5. `subject_name`: Famous person's full name in the story (or "").
-6. `ai_visual_scene`: 10-12 word text-free dramatic scene prompt (used if no real photo exists).
-7. `caption`: 2 energetic hook sentences + 1 fan debate question + `"Follow @_.star._.boy.___ for instant TN & Cinema alerts ⚡"` + 5 hashtags with #StarBoyNews.
-
-CANDIDATES:
-{json.dumps(ranked_by_cat, ensure_ascii=False)}
+STORIES:
+{json.dumps(verified_stories, ensure_ascii=False)}
 
 JSON FORMAT:
-{{"drafts": [{{"category": "TAMIL_NADU", "source_link": "https://...", "ribbon_tag": "TAMIL NADU", "headline": "UPPERCASE HEADLINE", "subject_name": "Name", "ai_visual_scene": "Scene description", "caption": "Caption + CTA + #hashtags"}}]}}"""
+{{"drafts": [{{"category": "CINEMA", "source_link": "https://...", "ribbon_tag": "CINEMA UPDATE", "headline": "UPPERCASE HEADLINE", "caption": "2 hook sentences + question + CTA + #hashtags"}}]}}"""
 
 
 def parse_drafts_json(raw_text: str) -> list:
@@ -449,32 +649,33 @@ def parse_drafts_json(raw_text: str) -> list:
     if match:
         cleaned = match.group(0)
     parsed = json.loads(cleaned)
+    if isinstance(parsed, dict) and isinstance(parsed.get("drafts"), list):
+        return parsed["drafts"]
     if isinstance(parsed, list):
         return parsed
-    if isinstance(parsed, dict):
-        if isinstance(parsed.get("drafts"), list):
-            return parsed["drafts"]
-        for val in parsed.values():
-            if isinstance(val, list):
-                return val
     return []
 
 
-def sanitize_all_drafts(drafts: list) -> list:
+def clean_publisher_suffix(title: str) -> str:
+    return re.sub(
+        r"\s*[\|\-–—]\s*(The Hindu|Cinema Express|Behindwoods|IndiaGlitz|Galatta|ESPNcricinfo|BBC News|Times of India|The Times of India|Hindustan Times|Indian Express|India Today|Pinkvilla|123telugu|News18|Cricbuzz).*$",
+        "",
+        title,
+        flags=re.IGNORECASE,
+    ).strip()
+
+
+def sanitize_drafts(drafts: list, valid_links: dict[str, dict]) -> list:
     fixed = []
     seen = set()
-    cat_counts: Counter = Counter()
-
     for d in drafts:
         link = d.get("source_link", "").strip()
-        if not link or link in seen:
+        if link not in valid_links or link in seen:
             continue
-        cat_key = LINK_SOURCE_BUCKET.get(link) or d.get("category", "TAMIL_NADU").upper().strip()
-        if cat_key not in CATEGORY_CONFIG:
-            cat_key = "TAMIL_NADU"
+        seen.add(link)
+        orig = valid_links[link]
+        cat_key = orig["category"]
         cfg = CATEGORY_CONFIG[cat_key]
-        if cat_counts[cat_key] >= cfg["max_cards"]:
-            continue
 
         tag = d.get("ribbon_tag", "").upper().strip()
         if tag not in cfg["allowed_tags"]:
@@ -482,65 +683,59 @@ def sanitize_all_drafts(drafts: list) -> list:
         if "reddit.com" not in link.lower() and "BUZZ" in tag:
             tag = cfg["default_tag"]
 
+        headline = clean_publisher_suffix(d.get("headline", "")).upper().strip()
+        if not headline:
+            headline = clean_publisher_suffix(orig["title"]).upper()
+
         d["category"] = cat_key
         d["ribbon_tag"] = tag
-        seen.add(link)
-        cat_counts[cat_key] += 1
+        d["headline"] = headline
         fixed.append(d)
-
     return fixed
 
 
-def build_fallback_drafts_from_candidates(non_empty: dict[str, list]) -> list:
-    print("🔄 Groq rate-limited — building editorial cards from top ranked feeds...")
+def build_clean_fallback_drafts(verified_stories: list[dict]) -> list:
+    print("🔄 Groq temporarily rate-limited — applying clean headline formatter...")
     drafts = []
-    for cat_key, items in non_empty.items():
+    for story in verified_stories:
+        cat_key = story["category"]
         cfg = CATEGORY_CONFIG[cat_key]
-        for item in items[:cfg["max_cards"]]:
-            raw_title = re.sub(
-                r"\s*[\|\-–]\s*(The Hindu|Cinema Express|Behindwoods|IndiaGlitz|Galatta|ESPNcricinfo|BBC News|Times of India|Dinamalar|Oneindia).*$",
-                "",
-                item["title"],
-                flags=re.IGNORECASE,
-            ).strip()
-            # Skip non-ASCII fallback headlines if Groq is unavailable so fonts never render boxes
-            if not all(ord(ch) < 128 for ch in raw_title):
-                continue
+        clean_title = clean_publisher_suffix(story["title"])
+        if not all(ord(ch) < 128 for ch in clean_title):
+            continue
 
-            headline = raw_title.upper()
-            words = headline.split()
-            if len(words) > 12:
-                headline = " ".join(words[:12])
+        words = clean_title.upper().split()
+        headline = " ".join(words[:12])
 
-            link = item["link"]
-            is_reddit = "reddit.com" in link.lower()
-            tag = cfg["allowed_tags"][-1] if is_reddit else cfg["default_tag"]
+        summary = story.get("summary", "").strip()
+        # Prevent ugly duplicate title+summary repetition
+        if not summary or summary.lower().startswith(clean_title.lower()[:35]) or not all(ord(ch) < 128 for ch in summary):
+            body = f"{clean_title}."
+        else:
+            body = f"{clean_title}\n\n{summary}"
 
-            summary = item.get("summary", "").strip()
-            if not summary or len(summary) < 15 or not all(ord(ch) < 128 for ch in summary):
-                summary = f"Big buzz across {cfg['label']} right now as fans react to this major update."
+        is_reddit = "reddit.com" in story["link"].lower()
+        tag = cfg["allowed_tags"][-1] if is_reddit else cfg["default_tag"]
 
-            caption = (
-                f"BIG UPDATE: {raw_title}! {summary}\n\n"
-                f"What is your take on this? Drop your thoughts in the comments! 👇 "
-                f"Follow @_.star._.boy.___ for instant TN & Cinema alerts ⚡ {cfg['hashtags']}"
-            )
-            drafts.append({
-                "category": cat_key,
-                "source_link": link,
-                "ribbon_tag": tag,
-                "headline": headline,
-                "subject_name": "",
-                "ai_visual_scene": cfg["ai_scene"],
-                "caption": caption,
-            })
+        caption = (
+            f"{body}\n\n"
+            f"What's your take on this update? Drop your thoughts below! 👇\n"
+            f"Follow @_.star._.boy.___ for instant TN & Cinema alerts ⚡ {cfg['hashtags']}"
+        )
+        drafts.append({
+            "category": cat_key,
+            "source_link": story["link"],
+            "ribbon_tag": tag,
+            "headline": headline,
+            "caption": caption,
+        })
     return drafts
 
 
 def get_available_groq_models() -> list:
     skip_keywords = [
         "whisper", "guard", "tts", "embed", "vision",
-        "orpheus", "safeguard", "arabic", "allam", "qwen3.8",
+        "orpheus", "safeguard", "arabic", "allam", "qwen3.8", "gpt-oss",
     ]
     try:
         resp = requests.get(
@@ -558,27 +753,24 @@ def get_available_groq_models() -> list:
             remaining = [m for m in all_ids if m not in ordered]
             combined = ordered + remaining
             if combined:
-                return combined[:5]
-    except Exception as e:
-        print(f"⚠️ Could not fetch Groq model list: {e}")
+                return combined[:4]
+    except Exception:
+        pass
     return PREFERRED_GROQ_MODELS
 
 
-def generate_batched_drafts(ranked_by_cat: dict[str, list]) -> tuple[list, str]:
-    non_empty = {k: v for k, v in ranked_by_cat.items() if v}
-    if not non_empty:
-        return [], "No fresh unread articles across any category right now."
+def rewrite_stories_with_groq(verified_stories: list[dict]) -> list[dict]:
+    if not verified_stories:
+        return []
+    valid_links = {s["link"]: s for s in verified_stories}
 
     if not GROQ_API_KEY:
-        return build_fallback_drafts_from_candidates(non_empty), ""
+        return build_clean_fallback_drafts(verified_stories)
 
-    prompt = build_batched_prompt(non_empty)
-    groq_models = get_available_groq_models()
-    errors = []
-
-    for groq_model in groq_models:
+    prompt = build_rewrite_prompt(verified_stories)
+    for model_id in get_available_groq_models():
         try:
-            print(f"⚡ Generating all category drafts with Groq ({groq_model})...")
+            print(f"⚡ Rewriting {len(verified_stories)} verified stories with Groq ({model_id})...")
             resp = requests.post(
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={
@@ -586,13 +778,13 @@ def generate_batched_drafts(ranked_by_cat: dict[str, list]) -> tuple[list, str]:
                     "Content-Type": "application/json",
                 },
                 json={
-                    "model": groq_model,
-                    "temperature": 0.45,
-                    "max_tokens": 2500,
+                    "model": model_id,
+                    "temperature": 0.4,
+                    "max_tokens": 2200,
                     "messages": [
                         {
                             "role": "system",
-                            "content": "Return ONLY valid JSON with key 'drafts'. All headlines and captions must be in English.",
+                            "content": "Return ONLY valid JSON with key 'drafts'. Clean English only.",
                         },
                         {"role": "user", "content": prompt},
                     ],
@@ -601,260 +793,24 @@ def generate_batched_drafts(ranked_by_cat: dict[str, list]) -> tuple[list, str]:
             )
             if resp.status_code == 200:
                 content = resp.json()["choices"][0]["message"]["content"]
-                drafts = sanitize_all_drafts(parse_drafts_json(content))
+                drafts = sanitize_drafts(parse_drafts_json(content), valid_links)
                 if drafts:
-                    return drafts, ""
-                err = f"{groq_model}: empty drafts"
+                    return drafts
             elif resp.status_code == 429:
                 retry_sec = int(float(resp.headers.get("retry-after", "30")))
-                err = f"{groq_model}: 429 (retry {retry_sec}s)"
-                if retry_sec <= 10:
+                print(f"⚠️ {model_id}: 429 (retry {retry_sec}s)")
+                if retry_sec <= 8:
                     time.sleep(retry_sec + 1)
             else:
-                err = f"{groq_model} ({resp.status_code}): {resp.text[:110]}"
-            errors.append(err)
-            print(f"⚠️ {err}")
+                print(f"⚠️ {model_id} ({resp.status_code}): {resp.text[:100]}")
         except Exception as e:
-            err = f"{groq_model}: {str(e)[:90]}"
-            errors.append(err)
-            print(f"⚠️ {err}")
+            print(f"⚠️ {model_id}: {str(e)[:90]}")
 
-    return build_fallback_drafts_from_candidates(non_empty), " | ".join(errors[:2])
+    return build_clean_fallback_drafts(verified_stories)
 
 
 # ==============================================================================
-# 4-LAYER PHOTO ENGINE (SUPPORTS GOOGLE NEWS REDIRECTS + REJECTS BLANK GRAPHICS)
-# ==============================================================================
-SUBJECT_ALIASES = {
-    "vijay": "Vijay (actor)",
-    "cm vijay": "Vijay (actor)",
-    "thalapathy vijay": "Vijay (actor)",
-    "tvk vijay": "Vijay (actor)",
-    "stalin": "M. K. Stalin",
-    "mk stalin": "M. K. Stalin",
-    "udhayanidhi": "Udhayanidhi Stalin",
-    "udhayanidhi stalin": "Udhayanidhi Stalin",
-    "edappadi": "Edappadi K. Palaniswami",
-    "eps": "Edappadi K. Palaniswami",
-    "seeman": "Seeman (politician)",
-    "annamalai": "K. Annamalai",
-    "ajith": "Ajith Kumar",
-    "rajinikanth": "Rajinikanth",
-    "suriya": "Suriya",
-    "yuvan": "Yuvan Shankar Raja",
-    "anirudh": "Anirudh Ravichander",
-    "dhanush": "Dhanush",
-    "sivakarthikeyan": "Sivakarthikeyan",
-    "str": "Silambarasan",
-    "simbu": "Silambarasan",
-    "kamal": "Kamal Haasan",
-    "kamal haasan": "Kamal Haasan",
-    "kamalhaasan": "Kamal Haasan",
-    "lokesh kanagaraj": "Lokesh Kanagaraj",
-    "arun matheswaran": "Arun Matheswaran",
-    "rj balaji": "RJ Balaji",
-    "santhanam": "Santhanam",
-    "nayanthara": "Nayanthara",
-    "trisha": "Trisha Krishnan",
-    "sreeleela": "Sreeleela",
-    "dhoni": "MS Dhoni",
-    "ms dhoni": "MS Dhoni",
-    "ruturaj": "Ruturaj Gaikwad",
-    "ruturaj gaikwad": "Ruturaj Gaikwad",
-    "sanju samson": "Sanju Samson",
-    "shreyas iyer": "Shreyas Iyer",
-    "shubman gill": "Shubman Gill",
-    "rohit sharma": "Rohit Sharma",
-    "virat kohli": "Virat Kohli",
-    "suryakumar yadav": "Suryakumar Yadav",
-    "ishan kishan": "Ishan Kishan",
-    "mohammed siraj": "Mohammed Siraj",
-    "hardik pandya": "Hardik Pandya",
-    "jasprit bumrah": "Jasprit Bumrah",
-    "csk": "Chennai Super Kings",
-}
-
-
-def is_valid_image_url(url: str) -> bool:
-    if not url or not url.startswith("http"):
-        return False
-    lower = url.lower()
-    if lower.endswith(".svg") or lower.endswith(".gif"):
-        return False
-    return not any(bad in lower for bad in BAD_IMAGE_KEYWORDS)
-
-
-def is_blank_or_monochrome_graphic(img: Image.Image) -> bool:
-    hsv = img.convert("HSV")
-    s_channel = list(hsv.getdata(1))
-    avg_saturation = sum(s_channel) / max(1, len(s_channel))
-
-    l_channel = list(img.convert("L").getdata())
-    near_white_ratio = sum(1 for px in l_channel if px > 225) / max(1, len(l_channel))
-
-    return avg_saturation < 14.0 and near_white_ratio > 0.55
-
-
-def download_valid_image(img_url: str, min_w: int = 340, min_h: int = 240) -> Image.Image | None:
-    if not is_valid_image_url(img_url):
-        return None
-    try:
-        resp = requests.get(img_url, headers=HEADERS, timeout=8)
-        if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", "").lower():
-            img = Image.open(BytesIO(resp.content)).convert("RGB")
-            if img.width >= min_w and img.height >= min_h:
-                if is_blank_or_monochrome_graphic(img):
-                    return None
-                return img
-    except Exception:
-        pass
-    return None
-
-
-def fetch_article_lead_image(article_url: str) -> Image.Image | None:
-    if not article_url or not article_url.startswith("http"):
-        return None
-
-    if article_url in FEED_IMAGE_CACHE:
-        cached_url = FEED_IMAGE_CACHE[article_url]
-        img = download_valid_image(cached_url)
-        if img is None and "maxresdefault.jpg" in cached_url:
-            img = download_valid_image(cached_url.replace("maxresdefault.jpg", "hqdefault.jpg"))
-        if img is not None:
-            return img
-
-    if "reddit.com" in article_url or "youtube.com" in article_url or "news.google.com" in article_url:
-        return None
-
-    try:
-        resp = requests.get(article_url, headers=HEADERS, timeout=8, allow_redirects=True)
-        if resp.status_code != 200:
-            return None
-        final_url = resp.url
-        html_text = resp.text
-
-        patterns = [
-            r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
-            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
-            r'<meta[^>]+name=["\']twitter:image["\'][^>]+content=["\']([^"\']+)["\']',
-            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']twitter:image["\']',
-            r'"image"\s*:\s*\[\s*"(https?://[^"]+)"',
-            r'"image"\s*:\s*\{\s*"@type"\s*:\s*"ImageObject"\s*,\s*"url"\s*:\s*"(https?://[^"]+)"',
-        ]
-        for pat in patterns:
-            for match in re.findall(pat, html_text, re.IGNORECASE):
-                candidate_url = urljoin(final_url, match.strip())
-                img = download_valid_image(candidate_url)
-                if img is not None:
-                    return img
-    except Exception:
-        pass
-    return None
-
-
-def fetch_wikipedia_or_commons_image(subject_name: str) -> Image.Image | None:
-    if not subject_name:
-        return None
-    normalized = SUBJECT_ALIASES.get(subject_name.strip().lower(), subject_name.strip())
-
-    try:
-        api_url = "https://en.wikipedia.org/w/api.php"
-        params = {
-            "action": "query",
-            "format": "json",
-            "generator": "search",
-            "gsrsearch": normalized,
-            "gsrlimit": 5,
-            "prop": "pageimages",
-            "piprop": "original|thumbnail",
-            "pithumbsize": 1200,
-        }
-        resp = requests.get(api_url, params=params, headers=HEADERS, timeout=7)
-        if resp.status_code == 200:
-            pages = resp.json().get("query", {}).get("pages", {})
-            for page in pages.values():
-                for key in ("original", "thumbnail"):
-                    src = page.get(key, {}).get("source", "")
-                    img = download_valid_image(src, min_w=300, min_h=260)
-                    if img is not None:
-                        return img
-    except Exception:
-        pass
-
-    try:
-        commons_url = "https://commons.wikimedia.org/w/api.php"
-        params = {
-            "action": "query",
-            "format": "json",
-            "generator": "search",
-            "gsrsearch": f"filetype:bitmap {normalized}",
-            "gsrnamespace": 6,
-            "gsrlimit": 6,
-            "prop": "imageinfo",
-            "iiprop": "url",
-            "iiurlwidth": 1200,
-        }
-        resp = requests.get(commons_url, params=params, headers=HEADERS, timeout=7)
-        if resp.status_code == 200:
-            pages = resp.json().get("query", {}).get("pages", {})
-            for page in pages.values():
-                info_list = page.get("imageinfo", [])
-                if info_list:
-                    src = info_list[0].get("thumburl") or info_list[0].get("url", "")
-                    img = download_valid_image(src, min_w=300, min_h=260)
-                    if img is not None:
-                        return img
-    except Exception:
-        pass
-
-    return None
-
-
-def generate_ai_editorial_cover(ai_scene: str, category: str) -> Image.Image | None:
-    fallback_scene = CATEGORY_CONFIG.get(category, {}).get("ai_scene", "")
-    base_scene = (ai_scene or fallback_scene).strip()
-    if not base_scene:
-        return None
-    full_prompt = (
-        f"{base_scene}, dramatic dark obsidian background, warm golden rim lighting, "
-        f"no text, no letters, no watermark, 8k magazine editorial photography"
-    )
-    seed = random.randint(1000, 999999)
-    url = f"https://image.pollinations.ai/prompt/{quote(full_prompt)}?width={CARD_WIDTH}&height={CARD_HEIGHT}&nologo=true&seed={seed}"
-    try:
-        resp = requests.get(url, headers=HEADERS, timeout=16)
-        if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", "").lower():
-            img = Image.open(BytesIO(resp.content)).convert("RGB")
-            if img.width >= 512 and img.height >= 512:
-                return img
-    except Exception:
-        pass
-    return None
-
-
-def get_cover_photo(draft: dict) -> Image.Image | None:
-    source_link = draft.get("source_link", "").strip()
-    subject_name = draft.get("subject_name", "").strip()
-    headline = draft.get("headline", "").strip()
-    category = draft.get("category", "").upper().strip()
-    ai_scene = draft.get("ai_visual_scene", "").strip()
-
-    img = fetch_article_lead_image(source_link)
-    if img is None:
-        img = fetch_wikipedia_or_commons_image(subject_name)
-    if img is None and headline:
-        for key, alias in SUBJECT_ALIASES.items():
-            if re.search(rf"\b{re.escape(key)}\b", headline.lower()):
-                img = fetch_wikipedia_or_commons_image(alias)
-                if img is not None:
-                    break
-    if img is None:
-        img = generate_ai_editorial_cover(ai_scene, category)
-    return img
-
-
-# ==============================================================================
-# CRISP 1080x1080 EDGE-TO-EDGE MAGAZINE COVER RENDERER
+# FACE-SAFE 1080x1080 EDGE-TO-EDGE MAGAZINE COVER RENDERER
 # ==============================================================================
 def load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     font_candidates = [
@@ -872,7 +828,12 @@ def load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
-def fit_cover_crisp_edge_to_edge(img: Image.Image, target_w: int = CARD_WIDTH, target_h: int = CARD_HEIGHT) -> Image.Image:
+def fit_cover_face_safe(img: Image.Image, target_w: int = CARD_WIDTH, target_h: int = CARD_HEIGHT) -> Image.Image:
+    """
+    Edge-to-edge 1080x1080 crop that preserves heads/faces:
+    - Landscape photos: center-weighted detail crop (avoids cutting centered subjects)
+    - Portrait photos: top-anchored (6%) so heads & foreheads are NEVER chopped off
+    """
     src_ratio = img.width / img.height
     dst_ratio = target_w / target_h
 
@@ -884,40 +845,42 @@ def fit_cover_crisp_edge_to_edge(img: Image.Image, target_w: int = CARD_WIDTH, t
         if excess_w <= 4:
             return resized.crop((0, 0, target_w, target_h))
 
+        # Check center, slightly left, slightly right (keeps centered faces intact)
+        candidates = [excess_w // 2, excess_w // 4, (3 * excess_w) // 4]
         best_left = excess_w // 2
         best_score = -1.0
-        for candidate_left in (0, excess_w // 2, excess_w):
-            crop_box = resized.crop((candidate_left, 0, candidate_left + target_w, int(target_h * 0.65)))
-            stat = ImageStat.Stat(crop_box.convert("L"))
-            score = stat.stddev[0]
+        for left in candidates:
+            crop_box = resized.crop((left, 0, left + target_w, int(target_h * 0.55)))
+            score = ImageStat.Stat(crop_box.convert("L")).stddev[0]
+            if left == excess_w // 2:
+                score *= 1.08  # Gentle center bias for editorial portraits
             if score > best_score:
                 best_score = score
-                best_left = candidate_left
+                best_left = left
         return resized.crop((best_left, 0, best_left + target_w, target_h))
     else:
         new_w = target_w
         new_h = int(target_w / src_ratio)
         resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        top = int((new_h - target_h) * 0.12)
+        top = int((new_h - target_h) * 0.06)
         return resized.crop((0, top, target_w, top + target_h))
 
 
-def render_news_card_with_photo(draft: dict, raw_photo: Image.Image | None, index: int) -> str | None:
+def render_news_card(draft: dict, raw_photo: Image.Image, index: int) -> str | None:
     W, H = CARD_WIDTH, CARD_HEIGHT
     ribbon_tag = draft.get("ribbon_tag", "BREAKING NEWS").upper().strip()
     headline = draft.get("headline", "").upper().strip()
-    source_link = draft.get("source_link", "").strip()
 
-    if not headline or not source_link.startswith("http") or raw_photo is None:
+    if not headline or raw_photo is None:
         return None
 
     palette = THEME_PALETTES.get(ribbon_tag, {"accent": (255, 214, 0), "badge_text": (15, 23, 42)})
     accent = palette["accent"]
     badge_text_color = palette["badge_text"]
 
-    canvas = fit_cover_crisp_edge_to_edge(raw_photo, W, H)
-    canvas = ImageEnhance.Contrast(canvas).enhance(1.10)
-    canvas = ImageEnhance.Sharpness(canvas).enhance(1.08)
+    canvas = fit_cover_face_safe(raw_photo, W, H)
+    canvas = ImageEnhance.Contrast(canvas).enhance(1.08)
+    canvas = ImageEnhance.Sharpness(canvas).enhance(1.06)
 
     gradient = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     g_draw = ImageDraw.Draw(gradient)
@@ -931,11 +894,11 @@ def render_news_card_with_photo(draft: dict, raw_photo: Image.Image | None, inde
     draw = ImageDraw.Draw(canvas)
 
     tag_font = load_font(28)
-    headline_font = load_font(52)
+    headline_font = load_font(50)
     meta_font = load_font(24)
 
-    wrapped_lines = textwrap.wrap(headline, width=26)[:4]
-    line_height = 62
+    wrapped_lines = textwrap.wrap(headline, width=27)[:4]
+    line_height = 60
     block_height = len(wrapped_lines) * line_height
     bottom_margin = 98
     headline_top = H - bottom_margin - block_height
@@ -980,7 +943,7 @@ def render_news_card_with_photo(draft: dict, raw_photo: Image.Image | None, inde
 
 
 # ==============================================================================
-# TELEGRAM DELIVERY & STATUS NOTIFIER
+# TELEGRAM DELIVERY
 # ==============================================================================
 def notify_telegram_text(message: str) -> None:
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
@@ -991,13 +954,12 @@ def notify_telegram_text(message: str) -> None:
             data={"chat_id": TELEGRAM_CHAT_ID, "text": message[:4000]},
             timeout=10,
         )
-    except Exception as e:
-        print(f"⚠️ Telegram alert failed: {e}")
+    except Exception:
+        pass
 
 
 def send_to_telegram(image_path: str, draft: dict, index: int) -> bool:
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        print("⚠️ Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID.")
         return False
 
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendPhoto"
@@ -1042,27 +1004,27 @@ def main():
     t0 = time.time()
     seen_links = load_history()
 
-    ranked_by_cat = fetch_all_categories_parallel(seen_links)
-    drafts, err = generate_batched_drafts(ranked_by_cat)
+    # Stages 1–4: Discover, score against Google Trends India, deduplicate, and pre-verify exact article photos
+    verified_stories, photo_map = discover_photo_verified_stories(seen_links)
 
-    photos = []
-    if drafts:
-        with ThreadPoolExecutor(max_workers=6) as img_exec:
-            photos = list(img_exec.map(get_cover_photo, drafts))
+    # Stage 5: Rewrite only photo-verified, fresh, clustered stories with Groq
+    drafts = rewrite_stories_with_groq(verified_stories)
 
     sent_count = 0
     batch_records = []
 
-    for draft, raw_photo in zip(drafts, photos):
+    for draft in drafts:
+        src = draft.get("source_link", "")
+        raw_photo = photo_map.get(src)
+        if raw_photo is None:
+            continue
         next_idx = sent_count + 1
-        card_path = render_news_card_with_photo(draft, raw_photo, next_idx)
+        card_path = render_news_card(draft, raw_photo, next_idx)
         if not card_path:
             continue
         if send_to_telegram(card_path, draft, next_idx):
             sent_count += 1
-            src = draft.get("source_link", "")
-            if src:
-                seen_links.add(src)
+            seen_links.add(src)
             batch_records.append({"index": next_idx, **draft})
         time.sleep(0.5)
 
@@ -1071,12 +1033,11 @@ def main():
 
     save_history(seen_links)
     elapsed = round(time.time() - t0, 1)
-    print(f"🚀 Sent {sent_count} viral drafts in {elapsed}s!")
+    print(f"🚀 Sent {sent_count} photo-verified, current trending cards in {elapsed}s!")
 
     if sent_count == 0:
-        short_err = err[:320] or "No new unread articles right now."
         notify_telegram_text(
-            f"ℹ️ STAR BOY check complete ({elapsed}s): 0 new cards sent.\nDetails: {short_err}"
+            f"ℹ️ STAR BOY check complete ({elapsed}s): No new photo-verified breaking stories in the last {MAX_ARTICLE_AGE_HOURS}h."
         )
 
 
