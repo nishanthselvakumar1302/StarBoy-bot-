@@ -30,28 +30,26 @@ PENDING_FILE = "pending_batch.json"
 OUTPUT_DIR = "output_cards"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-MAX_ARTICLE_AGE_HOURS = 30
+MAX_ARTICLE_AGE_HOURS = 36
 CARDS_PER_CATEGORY = 4
 
 CARD_WIDTH = 1080
 CARD_HEIGHT = 1080
 
 GEMINI_MODELS = [
-    "gemini-4-hydrogen",
-    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
 ]
 
 PREFERRED_GROQ_MODELS = [
-    "qwen/qwen3.8-27b",
     "llama-3.3-70b-versatile",
     "meta-llama/llama-4-scout-17b-16e-instruct",
     "qwen/qwen3-32b",
-    "moonshotai/kimi-k2-instruct",
+    "llama-3.1-8b-instant",
 ]
 
 # High-velocity Kollywood, TN Politics & Cricket keywords for trend ranking
 TREND_BOOST_KEYWORDS = {
-    # Kollywood Stars, Directors & Music Directors
     "rajinikanth", "thalaivar", "kamal", "kamalhaasan", "vijay", "thalapathy",
     "ajith", "suriya", "suriya 49", "s49", "dhanush", "sivakarthikeyan", "str",
     "simbu", "karthi", "vikram", "jayam ravi", "ravi mohan", "vijay sethupathi",
@@ -62,17 +60,14 @@ TREND_BOOST_KEYWORDS = {
     "jana nayagan", "good bad ugly", "karuppu", "raaka", "96 part 2",
     "teaser", "trailer", "first look", "poster", "audio launch", "cameo",
     "tweet", "posted", "shares", "confirms", "reveals", "sets of",
-    # Tamil Nadu Politics & Viral Figures
     "tvk", "stalin", "dmk", "udhayanidhi", "edappadi", "admk", "aiadmk",
     "seeman", "ntk", "annamalai", "bjp", "chennai", "tamil nadu", "vandalur",
     "holiday", "bail", "governor", "assembly", "election",
-    # Cricket & CSK
     "dhoni", "csk", "ruturaj", "sanju samson", "kohli", "rohit", "shubman",
     "ishan kishan", "shreyas", "siraj", "bumrah", "hardik", "ipl", "chepauk",
     "world cup", "ind vs", "india vs",
 }
 
-# 4 CORE CONTENT PILLARS (DEDICATED KOLLYWOOD TRADE FEEDS + REDDIT + NEWS)
 CATEGORY_CONFIG = {
     "CINEMA": {
         "label": "Kollywood & South Cinema Buzz",
@@ -84,20 +79,18 @@ CATEGORY_CONFIG = {
             "https://www.pinkvilla.com/rss/south.xml",
             "https://www.123telugu.com/feed",
             "https://indianexpress.com/section/entertainment/tamil/feed/",
-            # Official Tamil Cinema Music/Studio YouTube Feeds
-            "https://www.youtube.com/feeds/videos.xml?channel_id=UCn4rEMqKtwBQ6-oEwbd4PcA",  # Think Music India
-            "https://www.youtube.com/feeds/videos.xml?channel_id=UC4zWG9LccdWGUlF77LZ8toA",  # Sony Music South
-            "https://www.youtube.com/feeds/videos.xml?channel_id=UCBnxEdpoZhmSCGU1Qz_2cQA",  # Sun TV
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCn4rEMqKtwBQ6-oEwbd4PcA",
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UC4zWG9LccdWGUlF77LZ8toA",
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCBnxEdpoZhmSCGU1Qz_2cQA",
         ],
         "reddit": ["kollywood"],
         "default_tag": "CINEMA UPDATE",
         "allowed_tags": ["CINEMA UPDATE", "CINEMA BUZZ"],
         "editorial_rule": (
             "Select ONLY high-buzz Kollywood & South Cinema updates that fans immediately share: "
-            "1) Direct quotes from actors, directors, or music directors at audio launches/interviews (format headline as '\"QUOTE\" - SPEAKER NAME', e.g., '\"I AM DOING A FILM WITH STR\" - SANTHANAM' or '\"BACK WITH THE ONE\" - ANIRUDH'), "
-            "2) Official first-look posters, title announcements, cameo confirmations (e.g., 'PRODUCER THANU CONFIRMS SANDEEP REDDY VANGA CAMEO IN ARASAN'), or star X/Instagram posts (Anirudh, Yuvan, Suriya, Rajinikanth, Kamal Haasan, Sivakarthikeyan), "
-            "3) Shooting-spot buzz, box-office milestones, or release clashes. "
-            "STRICTLY REJECT boring foreign/art-house festival film reviews, generic Bollywood gossip, or TV serial news!"
+            "direct star/director quotes, official first-look posters, title announcements, cameo confirmations, or shooting-spot buzz. "
+            "Use 'CINEMA UPDATE' for verified news/official announcements and 'CINEMA BUZZ' ONLY for unconfirmed rumors or Reddit speculation. "
+            "REJECT boring festival reviews or TV serial news."
         ),
         "ai_scene": "Dramatic Kollywood cinema premiere stage with golden spotlights and camera lens flare, dark moody obsidian background, photorealistic",
     },
@@ -109,12 +102,12 @@ CATEGORY_CONFIG = {
             "https://timesofindia.indiatimes.com/rssfeeds/2950623.cms",
         ],
         "reddit": ["TamilNadu", "Chennai"],
-        "default_tag": "TN POLITICS",
-        "allowed_tags": ["TN POLITICS", "TN POLITICAL BUZZ", "TAMIL NADU", "TRENDING BUZZ"],
+        "default_tag": "TAMIL NADU",
+        "allowed_tags": ["TN POLITICS", "TAMIL NADU", "TN POLITICAL BUZZ"],
         "editorial_rule": (
-            "Pick ONLY high-impact Tamil Nadu news that affects daily life or sparks youth debate: "
-            "school/college holidays, court orders, major political clashes/speeches (TVK/Vijay, DMK/Stalin/Udhayanidhi, ADMK, NTK, BJP), "
-            "or viral Chennai/TN trending incidents. Skip dry tenders or routine meetings."
+            "Pick ONLY high-impact Tamil Nadu news: political clashes/speeches (TVK/Vijay, DMK/Stalin/Udhayanidhi, ADMK, NTK, BJP), "
+            "school/college holidays, court orders, or major Chennai/TN breaking events. "
+            "Use 'TN POLITICS' or 'TAMIL NADU' for verified news reports. Use 'TN POLITICAL BUZZ' ONLY for unconfirmed Reddit rumors."
         ),
         "ai_scene": "Chennai iconic skyline and public rally stage under dramatic evening sky with warm golden light, photorealistic editorial photography",
     },
@@ -130,7 +123,7 @@ CATEGORY_CONFIG = {
         "allowed_tags": ["SPORTS UPDATE", "SPORTS BUZZ"],
         "editorial_rule": (
             "Pick ONLY viral cricket & sports stories: player quotes, CSK/Dhoni/Ruturaj/Sanju Samson buzz, "
-            "Team India (Rohit, Kohli, Gill, Ishan Kishan, Siraj, Bumrah) moments, or major match records."
+            "Team India moments, or major match records. Use 'SPORTS UPDATE' for confirmed news and 'SPORTS BUZZ' ONLY for trade/auction rumors."
         ),
         "ai_scene": "Packed cricket stadium under intense night floodlights with golden stadium haze, photorealistic sports magazine photography",
     },
@@ -144,9 +137,10 @@ CATEGORY_CONFIG = {
         ],
         "reddit": ["india"],
         "default_tag": "BREAKING NEWS",
-        "allowed_tags": ["BREAKING NEWS", "WORLD BUZZ", "TECH & FUTURE", "GOOD NEWS"],
+        "allowed_tags": ["BREAKING NEWS", "TECH & FUTURE", "GOOD NEWS", "WORLD BUZZ"],
         "editorial_rule": (
-            "Pick ONLY viral national announcements, big infrastructure/tech milestones, or global breaking news young Indians share."
+            "Pick ONLY viral national announcements, major global breaking news, or big AI/tech milestones. "
+            "Use 'BREAKING NEWS', 'TECH & FUTURE', or 'GOOD NEWS' for verified reports; use 'WORLD BUZZ' ONLY for unconfirmed rumors."
         ),
         "ai_scene": "Futuristic glowing digital globe and modern metropolitan skyline at night, dark obsidian and gold accents, photorealistic",
     },
@@ -164,7 +158,6 @@ THEME_PALETTES = {
     "WORLD BUZZ": {"accent": (245, 158, 11), "badge_text": (15, 23, 42)},
     "TECH & FUTURE": {"accent": (56, 189, 248), "badge_text": (15, 23, 42)},
     "GOOD NEWS": {"accent": (56, 189, 248), "badge_text": (15, 23, 42)},
-    "TRENDING BUZZ": {"accent": (255, 214, 0), "badge_text": (15, 23, 42)},
 }
 
 HEADERS = {
@@ -178,14 +171,16 @@ HEADERS = {
 }
 
 REDDIT_HEADERS = {
-    "User-Agent": "linux:starboy-news-engine:v5.1 (by /u/starboy_tn_media)",
+    "User-Agent": "linux:starboy-news-engine:v5.2 (by /u/starboy_tn_media)",
     "Accept": "application/json",
 }
 
+# Blocks publisher default fallback graphics (like The Hindu's greyscale crest image)
 BAD_IMAGE_KEYWORDS = [
     "logo", "default", "placeholder", "icon", "avatar", "sprite",
     "brand", "favicon", "1x1", "pixel", "banner-ad", "gstatic",
     "redditstatic", "redditmedia.com/avatars", "styles.redditmedia",
+    "th-online", "thehindu.com/theme", "static/theme", "no-image", "fallback",
 ]
 
 FEED_IMAGE_CACHE: dict[str, str] = {}
@@ -264,7 +259,6 @@ def score_trend_velocity(item: dict, cross_source_tokens: Counter) -> float:
         if kw in title_lower:
             score += 28.0
 
-    # Boost direct star quotes & social media reactions
     if any(q in title_lower for q in ["'", "\"", "says", "reveals", "confirms", "opens up", "shares", "tweet", "posted"]):
         score += 22.0
 
@@ -399,7 +393,7 @@ def fetch_candidates_for_category(cat_key: str, cfg: dict, seen_links: set) -> l
 
 
 # ==============================================================================
-# PER-CATEGORY AI EDITORIAL GENERATION (VIRAL KOLLYWOOD QUOTE & UPDATE STYLE)
+# PER-CATEGORY AI EDITORIAL GENERATION (STRICT VERIFIED VS BUZZ ENFORCEMENT)
 # ==============================================================================
 def build_category_prompt(cat_key: str, cfg: dict, candidates: list, count: int = CARDS_PER_CATEGORY) -> str:
     allowed_str = ", ".join(f'"{t}"' for t in cfg["allowed_tags"])
@@ -411,11 +405,11 @@ CATEGORY INSTRUCTION:
 
 STRICT RULES:
 1. Allowed `ribbon_tag` values ONLY: {allowed_str}. Never use the word "VIRAL".
-2. QUALITY OVER QUANTITY: Skip boring routine news or obscure film reviews. Only pick updates that make Tamil fans comment, debate, or share to friends.
+2. VERIFIED VS BUZZ RULE: If a candidate URL comes from a verified news publisher (thehindu.com, timesofindia, indianexpress, cinemaexpress, behindwoods, indiaglitz, galatta, espncricinfo, bbc), NEVER use a `BUZZ` tag—use verified tags (`CINEMA UPDATE`, `TN POLITICS`, `TAMIL NADU`, `SPORTS UPDATE`, `BREAKING NEWS`). Use `BUZZ` tags ONLY for `reddit.com` rumor/discussion links!
 3. FACTUAL GROUNDING: Stick strictly to the facts, names, and quotes in each candidate. Never invent cities or fake quotes.
 4. "source_link": Copy the exact non-empty "link" URL from the chosen candidate.
-5. "headline": High-curiosity uppercase 6-11 words (magazine cover style—if it's a star quote, include attribution like `"BACK WITH THE ONE" - ANIRUDH` or `SURIYA 49: ARUN MATHESWARAN & ANIRUDH REUNITE`).
-6. "subject_name": Single most famous star, leader, or cricketer in the story (e.g., "Anirudh Ravichander", "Suriya", "Vijay", "Rajinikanth", "Kamal Haasan", "Sivakarthikeyan", "Shubman Gill", "MS Dhoni").
+5. "headline": High-curiosity uppercase 6-11 words (magazine cover style—if it's a star quote, include attribution like `"BACK WITH THE ONE" - ANIRUDH`).
+6. "subject_name": Single most famous star, leader, or cricketer in the story (or "" if none).
 7. "ai_visual_scene": Dramatic, text-free cinematic scene description (10-15 words) used only if no real photo exists.
 8. "caption": 2 punchy hook sentences + 1 natural fan debate question + `"Follow @_.star._.boy.___ for instant TN & Cinema alerts ⚡"` + 5 hashtags including #StarBoyNews.
 
@@ -451,7 +445,11 @@ def sanitize_category_drafts(drafts: list, cat_key: str, cfg: dict) -> list:
         d["category"] = cat_key
         tag = d.get("ribbon_tag", "").upper().strip()
         if tag not in cfg["allowed_tags"]:
-            d["ribbon_tag"] = cfg["default_tag"]
+            tag = cfg["default_tag"]
+        # Hard enforcement: verified publisher URLs must never carry a BUZZ tag
+        if "reddit.com" not in link.lower() and "BUZZ" in tag:
+            tag = cfg["default_tag"]
+        d["ribbon_tag"] = tag
         fixed.append(d)
     return fixed[:CARDS_PER_CATEGORY]
 
@@ -516,11 +514,11 @@ def generate_category_drafts(
                     if drafts:
                         return drafts, ""
                 except Exception as e:
-                    err = f"{model_name}: {str(e)[:120]}"
+                    err = f"{model_name}: {str(e)[:100]}"
                     errors.append(err)
                     print(f"⚠️ {err}")
         except Exception as e:
-            errors.append(str(e)[:120])
+            errors.append(str(e)[:100])
 
     if GROQ_API_KEY:
         for groq_model in groq_models:
@@ -554,15 +552,15 @@ def generate_category_drafts(
                         return drafts, ""
                     err = f"{groq_model}: empty drafts"
                 elif resp.status_code == 429:
-                    err = f"{groq_model} rate limited (429), sleeping 5s..."
+                    err = f"{groq_model} rate limited (429), sleeping 8s..."
                     print(f"⚠️ {err}")
-                    time.sleep(5)
+                    time.sleep(8)
                 else:
-                    err = f"{groq_model} ({resp.status_code}): {resp.text[:160]}"
+                    err = f"{groq_model} ({resp.status_code}): {resp.text[:140]}"
                 errors.append(err)
                 print(f"⚠️ {err}")
             except Exception as e:
-                err = f"{groq_model}: {str(e)[:120]}"
+                err = f"{groq_model}: {str(e)[:100]}"
                 errors.append(err)
                 print(f"⚠️ {err}")
 
@@ -571,7 +569,7 @@ def generate_category_drafts(
 
 
 # ==============================================================================
-# 4-LAYER PHOTO ENGINE (RSS/YT/REDDIT -> ARTICLE -> WIKI/COMMONS -> FREE AI)
+# 4-LAYER PHOTO ENGINE (REJECTS BLANK/EMBLEM PLACEHOLDERS -> AI COVER FALLBACK)
 # ==============================================================================
 SUBJECT_ALIASES = {
     "vijay": "Vijay (actor)",
@@ -632,6 +630,21 @@ def is_valid_image_url(url: str) -> bool:
     return not any(bad in lower for bad in BAD_IMAGE_KEYWORDS)
 
 
+def is_blank_or_monochrome_graphic(img: Image.Image) -> bool:
+    """Detects flat greyscale/white publisher placeholder graphics like The Hindu's crest banner."""
+    hsv = img.convert("HSV")
+    s_channel = list(hsv.getdata(1))
+    avg_saturation = sum(s_channel) / max(1, len(s_channel))
+
+    l_channel = list(img.convert("L").getdata())
+    near_white_ratio = sum(1 for px in l_channel if px > 225) / max(1, len(l_channel))
+
+    # Reject washed-out monochrome line-art placeholders
+    if avg_saturation < 14.0 and near_white_ratio > 0.55:
+        return True
+    return False
+
+
 def download_valid_image(img_url: str, min_w: int = 340, min_h: int = 240) -> Image.Image | None:
     if not is_valid_image_url(img_url):
         return None
@@ -640,6 +653,9 @@ def download_valid_image(img_url: str, min_w: int = 340, min_h: int = 240) -> Im
         if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", "").lower():
             img = Image.open(BytesIO(resp.content)).convert("RGB")
             if img.width >= min_w and img.height >= min_h:
+                if is_blank_or_monochrome_graphic(img):
+                    print(f"🚫 Rejected flat publisher placeholder graphic: {img_url[:65]}...")
+                    return None
                 return img
     except Exception:
         pass
@@ -794,7 +810,7 @@ def get_cover_photo(draft: dict) -> Image.Image | None:
 
 
 # ==============================================================================
-# UNCHANGED CRISP 1080x1080 EDGE-TO-EDGE MAGAZINE COVER RENDERER
+# CRISP 1080x1080 EDGE-TO-EDGE MAGAZINE COVER RENDERER
 # ==============================================================================
 def load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     font_candidates = [
@@ -861,12 +877,10 @@ def render_news_card(draft: dict, index: int) -> str | None:
     accent = palette["accent"]
     badge_text_color = palette["badge_text"]
 
-    # 1. Crisp edge-to-edge cover photo
     canvas = fit_cover_crisp_edge_to_edge(raw_photo, W, H)
     canvas = ImageEnhance.Contrast(canvas).enhance(1.10)
     canvas = ImageEnhance.Sharpness(canvas).enhance(1.08)
 
-    # 2. Smooth bottom dark gradient vignette
     gradient = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     g_draw = ImageDraw.Draw(gradient)
     fade_start = int(H * 0.44)
@@ -878,19 +892,16 @@ def render_news_card(draft: dict, index: int) -> str | None:
     canvas = Image.alpha_composite(canvas.convert("RGBA"), gradient)
     draw = ImageDraw.Draw(canvas)
 
-    # 3. Fonts
     tag_font = load_font(28)
     headline_font = load_font(52)
     meta_font = load_font(24)
 
-    # 4. Wrap headline lines & compute bottom layout
     wrapped_lines = textwrap.wrap(headline, width=26)[:4]
     line_height = 62
     block_height = len(wrapped_lines) * line_height
     bottom_margin = 98
     headline_top = H - bottom_margin - block_height
 
-    # 5. Slanted ribbon tag above headline
     tag_bbox = draw.textbbox((0, 0), ribbon_tag, font=tag_font)
     tag_w = (tag_bbox[2] - tag_bbox[0]) + 44
     tag_h = 48
@@ -907,7 +918,6 @@ def render_news_card(draft: dict, index: int) -> str | None:
     draw.polygon(ribbon_poly, fill=accent)
     draw.text((ribbon_x + 24, ribbon_y + 9), ribbon_tag, font=tag_font, fill=badge_text_color)
 
-    # 6. Vertical accent bar + headline text
     bar_x = 60
     draw.rectangle([bar_x, headline_top + 6, bar_x + 9, headline_top + block_height - 6], fill=accent)
 
@@ -916,7 +926,6 @@ def render_news_card(draft: dict, index: int) -> str | None:
         draw.text((bar_x + 26, curr_y), line, font=headline_font, fill=(255, 255, 255))
         curr_y += line_height
 
-    # 7. Footer bar: DD/MM/YYYY date stamp & @_.star._.boy.___ handle
     footer_y = H - 62
     draw.line([(60, footer_y - 14), (W - 60, footer_y - 14)], fill=(255, 255, 255, 70), width=2)
     date_str = datetime.now().strftime("%d/%m/%Y")
@@ -1021,7 +1030,7 @@ def main():
                 batch_records.append({"index": next_idx, **draft})
             time.sleep(2.0)
 
-        time.sleep(2.5)
+        time.sleep(3.5)
 
     with open(PENDING_FILE, "w", encoding="utf-8") as f:
         json.dump(batch_records, f, indent=2, ensure_ascii=False)
@@ -1030,9 +1039,9 @@ def main():
     print(f"🚀 Sent {sent_count} viral drafts across all categories to Telegram!")
 
     if sent_count == 0:
-        short_err = (" | ".join(errors)[:350]) or "No complete drafts with valid cover photos."
+        short_err = (" | ".join(errors)[:320]) or "No new unread articles right now."
         notify_telegram_text(
-            f"⚠️ STAR BOY run finished with 0 drafts sent.\nReason: {short_err}"
+            f"ℹ️ STAR BOY check complete: 0 new cards sent.\nDetails: {short_err}"
         )
 
 
