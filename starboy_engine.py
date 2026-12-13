@@ -8,6 +8,7 @@ import calendar
 import textwrap
 from io import BytesIO
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from urllib.parse import quote, urljoin
 
@@ -16,7 +17,7 @@ import requests
 from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageStat
 
 # ==============================================================================
-# CONFIGURATION & SECRETS (GROQ-PRIMARY CLOUD ENGINE)
+# CONFIGURATION & SECRETS (FAST PARALLEL GROQ-PRIMARY ENGINE)
 # ==============================================================================
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -33,7 +34,6 @@ CARDS_PER_CATEGORY = 4
 CARD_WIDTH = 1080
 CARD_HEIGHT = 1080
 
-# Ordered by highest free-tier TPM (30K TPM -> 12K TPM -> high RPD fallback)
 PREFERRED_GROQ_MODELS = [
     "meta-llama/llama-4-scout-17b-16e-instruct",
     "llama-3.3-70b-versatile",
@@ -41,7 +41,6 @@ PREFERRED_GROQ_MODELS = [
     "llama-3.1-8b-instant",
 ]
 
-# High-velocity Kollywood, TN Politics & Cricket keywords for trend ranking
 TREND_BOOST_KEYWORDS = {
     "rajinikanth", "thalaivar", "kamal", "kamalhaasan", "vijay", "thalapathy",
     "ajith", "suriya", "suriya 49", "s49", "dhanush", "sivakarthikeyan", "str",
@@ -164,7 +163,7 @@ HEADERS = {
 }
 
 REDDIT_HEADERS = {
-    "User-Agent": "linux:starboy-news-engine:v6.0 (by /u/starboy_tn_media)",
+    "User-Agent": "linux:starboy-news-engine:v7.0 (by /u/starboy_tn_media)",
     "Accept": "application/json",
 }
 
@@ -241,7 +240,7 @@ def extract_rss_entry_image(entry, base_url: str) -> str:
 
 
 # ==============================================================================
-# VIRALITY SCORING & TREND RANKING ENGINE
+# PARALLEL RSS & REDDIT TREND ENGINE (FETCHES ALL SOURCES IN ~5 SECONDS)
 # ==============================================================================
 def score_trend_velocity(item: dict, cross_source_tokens: Counter) -> float:
     title_lower = item["title"].lower()
@@ -264,125 +263,140 @@ def score_trend_velocity(item: dict, cross_source_tokens: Counter) -> float:
     return score
 
 
-def fetch_reddit_trending(subreddits: list[str], bucket_name: str, seen_links: set, limit: int = 6) -> list:
+def _fetch_single_rss(url: str) -> list[dict]:
+    results = []
+    try:
+        resp = requests.get(url, headers=HEADERS, timeout=7)
+        feed = feedparser.parse(resp.content)
+        for entry in feed.entries[:16]:
+            age_hours = get_entry_age_hours(entry)
+            if age_hours > MAX_ARTICLE_AGE_HOURS:
+                continue
+            link = getattr(entry, "link", "").strip()
+            title = getattr(entry, "title", "").strip()
+            raw_summary = re.sub(r"<[^>]+>", " ", getattr(entry, "summary", ""))
+            clean_summary = re.sub(r"\s+", " ", raw_summary).strip()
+
+            if "youtube.com" in link and not any(
+                k in title.lower() for k in ["teaser", "trailer", "first look", "glimpse", "promo", "official", "song", "lyrical", "speech"]
+            ):
+                continue
+
+            if link and title:
+                results.append({
+                    "title": title[:140],
+                    "summary": clean_summary[:90],
+                    "link": link,
+                    "age_hours": age_hours,
+                    "base_engagement": 22.0 if "youtube.com" in link else 12.0,
+                    "img": extract_rss_entry_image(entry, link),
+                })
+    except Exception as e:
+        print(f"⚠️ RSS skipped ({url}): {e}")
+    return results
+
+
+def _fetch_single_subreddit(sub: str, limit: int = 6) -> list[dict]:
     items = []
     now_ts = datetime.now(timezone.utc).timestamp()
-    for sub in subreddits:
-        url = f"https://www.reddit.com/r/{sub}/hot.json?limit=25"
-        try:
-            resp = requests.get(url, headers=REDDIT_HEADERS, timeout=12)
-            if resp.status_code != 200:
-                print(f"⚠️ Reddit r/{sub} status {resp.status_code}")
+    url = f"https://www.reddit.com/r/{sub}/hot.json?limit=25"
+    try:
+        resp = requests.get(url, headers=REDDIT_HEADERS, timeout=7)
+        if resp.status_code != 200:
+            return []
+        children = resp.json().get("data", {}).get("children", [])
+        for child in children:
+            post = child.get("data", {})
+            if post.get("stickied") or post.get("over_18"):
                 continue
-            children = resp.json().get("data", {}).get("children", [])
-            for child in children:
-                post = child.get("data", {})
-                if post.get("stickied") or post.get("over_18"):
-                    continue
-                created_utc = post.get("created_utc", 0)
-                age_hours = ((now_ts - created_utc) / 3600.0) if created_utc else 10.0
-                if age_hours > MAX_ARTICLE_AGE_HOURS:
-                    continue
+            created_utc = post.get("created_utc", 0)
+            age_hours = ((now_ts - created_utc) / 3600.0) if created_utc else 10.0
+            if age_hours > MAX_ARTICLE_AGE_HOURS:
+                continue
 
-                upvotes = post.get("score", 0)
-                comments = post.get("num_comments", 0)
-                if upvotes < 20 and comments < 6:
-                    continue
+            upvotes = post.get("score", 0)
+            comments = post.get("num_comments", 0)
+            if upvotes < 20 and comments < 6:
+                continue
 
-                title = html.unescape(post.get("title", "")).strip()
-                permalink = f"https://www.reddit.com{post.get('permalink', '')}".strip()
-                selftext = re.sub(r"\s+", " ", html.unescape(post.get("selftext", ""))).strip()
-                if not title or not permalink or permalink in seen_links:
-                    continue
-                if any(skip in title.lower() for skip in ["weekly", "megathread", "daily discussion", "mod post", "trailer thread"]):
-                    continue
+            title = html.unescape(post.get("title", "")).strip()
+            permalink = f"https://www.reddit.com{post.get('permalink', '')}".strip()
+            selftext = re.sub(r"\s+", " ", html.unescape(post.get("selftext", ""))).strip()
+            if not title or not permalink:
+                continue
+            if any(skip in title.lower() for skip in ["weekly", "megathread", "daily discussion", "mod post", "trailer thread"]):
+                continue
 
-                preview_images = post.get("preview", {}).get("images", [])
-                if preview_images:
-                    raw_img_url = html.unescape(preview_images[0].get("source", {}).get("url", ""))
-                    if raw_img_url.startswith("http"):
-                        FEED_IMAGE_CACHE[permalink] = raw_img_url
+            raw_img_url = ""
+            preview_images = post.get("preview", {}).get("images", [])
+            if preview_images:
+                raw_img_url = html.unescape(preview_images[0].get("source", {}).get("url", ""))
 
-                LINK_SOURCE_BUCKET[permalink] = bucket_name
-                engagement_points = min(220.0, (upvotes * 0.45) + (comments * 1.6))
-                items.append({
-                    "title": title[:140],
-                    "summary": f"[r/{sub}: {upvotes} upvotes, {comments} comments] {selftext[:90]}",
-                    "link": permalink,
-                    "age_hours": age_hours,
-                    "base_engagement": engagement_points,
-                })
-        except Exception as e:
-            print(f"⚠️ Reddit r/{sub} error: {e}")
+            engagement_points = min(220.0, (upvotes * 0.45) + (comments * 1.6))
+            items.append({
+                "title": title[:140],
+                "summary": f"[r/{sub}: {upvotes} upvotes, {comments} comments] {selftext[:90]}",
+                "link": permalink,
+                "age_hours": age_hours,
+                "base_engagement": engagement_points,
+                "img": raw_img_url if raw_img_url.startswith("http") else "",
+            })
+    except Exception as e:
+        print(f"⚠️ Reddit r/{sub} skipped: {e}")
 
     items.sort(key=lambda x: x["base_engagement"], reverse=True)
     return items[:limit]
 
 
-def fetch_candidates_for_category(cat_key: str, cfg: dict, seen_links: set) -> list:
-    print(f"🔎 Scanning & ranking trends for {cat_key} ({cfg['label']})...")
-    raw_items = []
+def fetch_all_categories_parallel(seen_links: set) -> dict[str, list]:
+    """Fetches all RSS & Reddit feeds across all 4 categories in parallel (~5s total)."""
+    print("⚡ Fetching all RSS, YouTube & Reddit feeds in parallel...")
+    tasks = []
+    with ThreadPoolExecutor(max_workers=14) as executor:
+        for cat_key, cfg in CATEGORY_CONFIG.items():
+            for rss_url in cfg["rss"]:
+                tasks.append((cat_key, executor.submit(_fetch_single_rss, rss_url)))
+            for sub in cfg["reddit"]:
+                tasks.append((cat_key, executor.submit(_fetch_single_subreddit, sub, 6)))
 
-    for url in cfg["rss"]:
-        try:
-            resp = requests.get(url, headers=HEADERS, timeout=12)
-            feed = feedparser.parse(resp.content)
-            for entry in feed.entries[:16]:
-                age_hours = get_entry_age_hours(entry)
-                if age_hours > MAX_ARTICLE_AGE_HOURS:
-                    continue
-                link = getattr(entry, "link", "").strip()
-                title = getattr(entry, "title", "").strip()
-                raw_summary = re.sub(r"<[^>]+>", " ", getattr(entry, "summary", ""))
-                clean_summary = re.sub(r"\s+", " ", raw_summary).strip()
+    grouped_raw: dict[str, list] = {k: [] for k in CATEGORY_CONFIG}
+    seen_batch_links = set(seen_links)
 
-                if "youtube.com" in link and not any(
-                    k in title.lower() for k in ["teaser", "trailer", "first look", "glimpse", "promo", "official", "song", "lyrical", "speech"]
-                ):
-                    continue
+    for cat_key, future in tasks:
+        for item in future.result():
+            link = item["link"]
+            if link in seen_batch_links:
+                continue
+            seen_batch_links.add(link)
+            if item.get("img"):
+                FEED_IMAGE_CACHE[link] = item["img"]
+            LINK_SOURCE_BUCKET[link] = cat_key
+            grouped_raw[cat_key].append(item)
 
-                if link and title and link not in seen_links and not any(x["link"] == link for x in raw_items):
-                    rss_img = extract_rss_entry_image(entry, link)
-                    if rss_img:
-                        FEED_IMAGE_CACHE[link] = rss_img
-                    LINK_SOURCE_BUCKET[link] = cat_key
-                    raw_items.append({
-                        "title": title[:140],
-                        "summary": clean_summary[:90],
-                        "link": link,
-                        "age_hours": age_hours,
-                        "base_engagement": 22.0 if "youtube.com" in link else 12.0,
-                    })
-        except Exception as e:
-            print(f"⚠️ RSS error ({url}): {e}")
-
-    if cfg["reddit"]:
-        reddit_items = fetch_reddit_trending(cfg["reddit"], cat_key, seen_links, limit=6)
-        for r_item in reddit_items:
-            if not any(x["link"] == r_item["link"] for x in raw_items):
-                raw_items.append(r_item)
-
-    token_counts: Counter = Counter()
+    ranked_by_cat: dict[str, list] = {}
     stop_words = {"with", "from", "that", "this", "after", "over", "into", "says", "will", "have", "news", "video", "official"}
-    for it in raw_items:
-        words = set(re.findall(r"\b[a-z]{4,}\b", it["title"].lower())) - stop_words
-        for w in words:
-            token_counts[w] += 1
 
-    for it in raw_items:
-        it["trend_score"] = round(score_trend_velocity(it, token_counts), 1)
-    raw_items.sort(key=lambda x: x["trend_score"], reverse=True)
+    for cat_key, raw_items in grouped_raw.items():
+        token_counts: Counter = Counter()
+        for it in raw_items:
+            words = set(re.findall(r"\b[a-z]{4,}\b", it["title"].lower())) - stop_words
+            for w in words:
+                token_counts[w] += 1
 
-    # Keep top 8 compact candidates so Groq free-tier TPM stays well within limits
-    return [
-        {
-            "title": x["title"],
-            "summary": x["summary"],
-            "link": x["link"],
-            "score": x["trend_score"],
-        }
-        for x in raw_items[:8]
-    ]
+        for it in raw_items:
+            it["trend_score"] = round(score_trend_velocity(it, token_counts), 1)
+        raw_items.sort(key=lambda x: x["trend_score"], reverse=True)
+
+        ranked_by_cat[cat_key] = [
+            {
+                "title": x["title"],
+                "summary": x["summary"],
+                "link": x["link"],
+                "score": x["trend_score"],
+            }
+            for x in raw_items[:8]
+        ]
+    return ranked_by_cat
 
 
 # ==============================================================================
@@ -454,7 +468,7 @@ def get_available_groq_models() -> list:
         resp = requests.get(
             "https://api.groq.com/openai/v1/models",
             headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
-            timeout=15,
+            timeout=10,
         )
         if resp.status_code == 200:
             all_ids = [
@@ -497,7 +511,7 @@ def generate_category_drafts(
                 json={
                     "model": groq_model,
                     "temperature": 0.4,
-                    "max_tokens": 1600,
+                    "max_tokens": 1500,
                     "response_format": {"type": "json_object"},
                     "messages": [
                         {
@@ -507,7 +521,7 @@ def generate_category_drafts(
                         {"role": "user", "content": prompt},
                     ],
                 },
-                timeout=45,
+                timeout=30,
             )
             if resp.status_code == 200:
                 content = resp.json()["choices"][0]["message"]["content"]
@@ -516,10 +530,10 @@ def generate_category_drafts(
                     return drafts, ""
                 err = f"{groq_model}: empty drafts"
             elif resp.status_code == 429:
-                retry_sec = int(float(resp.headers.get("retry-after", "10"))) + 2
+                retry_sec = int(float(resp.headers.get("retry-after", "6"))) + 1
                 err = f"{groq_model} rate limited (429), sleeping {retry_sec}s..."
                 print(f"⚠️ {err}")
-                time.sleep(min(retry_sec, 20))
+                time.sleep(min(retry_sec, 12))
             else:
                 err = f"{groq_model} ({resp.status_code}): {resp.text[:140]}"
             errors.append(err)
@@ -603,21 +617,18 @@ def is_blank_or_monochrome_graphic(img: Image.Image) -> bool:
     l_channel = list(img.convert("L").getdata())
     near_white_ratio = sum(1 for px in l_channel if px > 225) / max(1, len(l_channel))
 
-    if avg_saturation < 14.0 and near_white_ratio > 0.55:
-        return True
-    return False
+    return avg_saturation < 14.0 and near_white_ratio > 0.55
 
 
 def download_valid_image(img_url: str, min_w: int = 340, min_h: int = 240) -> Image.Image | None:
     if not is_valid_image_url(img_url):
         return None
     try:
-        resp = requests.get(img_url, headers=HEADERS, timeout=14)
+        resp = requests.get(img_url, headers=HEADERS, timeout=8)
         if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", "").lower():
             img = Image.open(BytesIO(resp.content)).convert("RGB")
             if img.width >= min_w and img.height >= min_h:
                 if is_blank_or_monochrome_graphic(img):
-                    print(f"🚫 Rejected flat publisher placeholder graphic: {img_url[:65]}...")
                     return None
                 return img
     except Exception:
@@ -635,14 +646,13 @@ def fetch_article_lead_image(article_url: str) -> Image.Image | None:
         if img is None and "maxresdefault.jpg" in cached_url:
             img = download_valid_image(cached_url.replace("maxresdefault.jpg", "hqdefault.jpg"))
         if img is not None:
-            print("🖼️ Matched RSS/YouTube/Reddit media image!")
             return img
 
     if "reddit.com" in article_url or "youtube.com" in article_url:
         return None
 
     try:
-        resp = requests.get(article_url, headers=HEADERS, timeout=12, allow_redirects=True)
+        resp = requests.get(article_url, headers=HEADERS, timeout=8, allow_redirects=True)
         if resp.status_code != 200:
             return None
         final_url = resp.url
@@ -661,10 +671,9 @@ def fetch_article_lead_image(article_url: str) -> Image.Image | None:
                 candidate_url = urljoin(final_url, match.strip())
                 img = download_valid_image(candidate_url)
                 if img is not None:
-                    print(f"🖼️ Matched exact article photo: {candidate_url[:70]}...")
                     return img
-    except Exception as e:
-        print(f"⚠️ Article image fetch skipped: {e}")
+    except Exception:
+        pass
     return None
 
 
@@ -685,7 +694,7 @@ def fetch_wikipedia_or_commons_image(subject_name: str) -> Image.Image | None:
             "piprop": "original|thumbnail",
             "pithumbsize": 1200,
         }
-        resp = requests.get(api_url, params=params, headers=HEADERS, timeout=10)
+        resp = requests.get(api_url, params=params, headers=HEADERS, timeout=7)
         if resp.status_code == 200:
             pages = resp.json().get("query", {}).get("pages", {})
             for page in pages.values():
@@ -693,10 +702,9 @@ def fetch_wikipedia_or_commons_image(subject_name: str) -> Image.Image | None:
                     src = page.get(key, {}).get("source", "")
                     img = download_valid_image(src, min_w=300, min_h=260)
                     if img is not None:
-                        print(f"🖼️ Matched Wikipedia photo for '{normalized}'")
                         return img
-    except Exception as e:
-        print(f"⚠️ Wikipedia search skipped: {e}")
+    except Exception:
+        pass
 
     try:
         commons_url = "https://commons.wikimedia.org/w/api.php"
@@ -711,7 +719,7 @@ def fetch_wikipedia_or_commons_image(subject_name: str) -> Image.Image | None:
             "iiprop": "url",
             "iiurlwidth": 1200,
         }
-        resp = requests.get(commons_url, params=params, headers=HEADERS, timeout=10)
+        resp = requests.get(commons_url, params=params, headers=HEADERS, timeout=7)
         if resp.status_code == 200:
             pages = resp.json().get("query", {}).get("pages", {})
             for page in pages.values():
@@ -720,10 +728,9 @@ def fetch_wikipedia_or_commons_image(subject_name: str) -> Image.Image | None:
                     src = info_list[0].get("thumburl") or info_list[0].get("url", "")
                     img = download_valid_image(src, min_w=300, min_h=260)
                     if img is not None:
-                        print(f"🖼️ Matched Wikimedia Commons photo for '{normalized}'")
                         return img
-    except Exception as e:
-        print(f"⚠️ Commons search skipped: {e}")
+    except Exception:
+        pass
 
     return None
 
@@ -740,14 +747,13 @@ def generate_ai_editorial_cover(ai_scene: str, category: str) -> Image.Image | N
     seed = random.randint(1000, 999999)
     url = f"https://image.pollinations.ai/prompt/{quote(full_prompt)}?width={CARD_WIDTH}&height={CARD_HEIGHT}&nologo=true&seed={seed}"
     try:
-        print(f"🎨 Generating AI editorial cover ({base_scene[:55]}...)...")
-        resp = requests.get(url, headers=HEADERS, timeout=30)
+        resp = requests.get(url, headers=HEADERS, timeout=16)
         if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", "").lower():
             img = Image.open(BytesIO(resp.content)).convert("RGB")
             if img.width >= 512 and img.height >= 512:
                 return img
-    except Exception as e:
-        print(f"⚠️ AI cover generation skipped: {e}")
+    except Exception:
+        pass
     return None
 
 
@@ -821,19 +827,13 @@ def fit_cover_crisp_edge_to_edge(img: Image.Image, target_w: int = CARD_WIDTH, t
         return resized.crop((0, top, target_w, top + target_h))
 
 
-def render_news_card(draft: dict, index: int) -> str | None:
+def render_news_card_with_photo(draft: dict, raw_photo: Image.Image | None, index: int) -> str | None:
     W, H = CARD_WIDTH, CARD_HEIGHT
     ribbon_tag = draft.get("ribbon_tag", "BREAKING NEWS").upper().strip()
     headline = draft.get("headline", "").upper().strip()
     source_link = draft.get("source_link", "").strip()
 
-    if not headline or not source_link.startswith("http"):
-        print(f"⚠️ Skipping incomplete draft #{index} (missing headline or source link).")
-        return None
-
-    raw_photo = get_cover_photo(draft)
-    if raw_photo is None:
-        print(f"⚠️ Skipping draft #{index} ('{headline}') because no valid cover photo was found.")
+    if not headline or not source_link.startswith("http") or raw_photo is None:
         return None
 
     palette = THEME_PALETTES.get(ribbon_tag, {"accent": (255, 214, 0), "badge_text": (15, 23, 42)})
@@ -914,7 +914,7 @@ def notify_telegram_text(message: str) -> None:
         requests.post(
             f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
             data={"chat_id": TELEGRAM_CHAT_ID, "text": message[:4000]},
-            timeout=15,
+            timeout=10,
         )
     except Exception as e:
         print(f"⚠️ Telegram alert failed: {e}")
@@ -948,16 +948,13 @@ def send_to_telegram(image_path: str, draft: dict, index: int) -> bool:
                     "reply_markup": json.dumps(reply_markup),
                 },
                 files={"photo": photo_file},
-                timeout=30,
+                timeout=20,
             )
         if resp.status_code == 200:
             return True
         if resp.status_code == 429:
-            retry_after = resp.json().get("parameters", {}).get("retry_after", 5)
-            print(f"⚠️ Telegram rate limit hit, waiting {retry_after}s...")
+            retry_after = resp.json().get("parameters", {}).get("retry_after", 4)
             time.sleep(retry_after + 1)
-        else:
-            print(f"⚠️ Telegram API error ({resp.status_code}): {resp.text}")
     except Exception as e:
         print(f"⚠️ Telegram send failed: {e}")
     return False
@@ -967,22 +964,32 @@ def send_to_telegram(image_path: str, draft: dict, index: int) -> bool:
 # MAIN RUNNER
 # ==============================================================================
 def main():
+    t0 = time.time()
     seen_links = load_history()
     groq_models = get_available_groq_models() if GROQ_API_KEY else []
+
+    # Step 1: Fetch & rank all 25 RSS/YouTube/Reddit feeds in parallel (~5s)
+    ranked_by_cat = fetch_all_categories_parallel(seen_links)
 
     sent_count = 0
     batch_records = []
     errors = []
 
     for cat_key, cfg in CATEGORY_CONFIG.items():
-        candidates = fetch_candidates_for_category(cat_key, cfg, seen_links)
+        candidates = ranked_by_cat.get(cat_key, [])
         drafts, err = generate_category_drafts(cat_key, cfg, candidates, groq_models)
         if err:
             errors.append(f"{cat_key}: {err}")
+        if not drafts:
+            continue
 
-        for draft in drafts:
+        # Step 2: Pre-fetch cover photos for this category in parallel (~4-6s)
+        with ThreadPoolExecutor(max_workers=4) as img_exec:
+            photos = list(img_exec.map(get_cover_photo, drafts))
+
+        for draft, raw_photo in zip(drafts, photos):
             next_idx = sent_count + 1
-            card_path = render_news_card(draft, next_idx)
+            card_path = render_news_card_with_photo(draft, raw_photo, next_idx)
             if not card_path:
                 continue
             if send_to_telegram(card_path, draft, next_idx):
@@ -991,21 +998,21 @@ def main():
                 if src:
                     seen_links.add(src)
                 batch_records.append({"index": next_idx, **draft})
-            time.sleep(2.0)
+            time.sleep(0.6)
 
-        # 6-second pacing gap keeps Groq free-tier Tokens-Per-Minute well below cap
-        time.sleep(6.0)
+        time.sleep(3.5)
 
     with open(PENDING_FILE, "w", encoding="utf-8") as f:
         json.dump(batch_records, f, indent=2, ensure_ascii=False)
 
     save_history(seen_links)
-    print(f"🚀 Sent {sent_count} viral drafts across all categories to Telegram!")
+    elapsed = round(time.time() - t0, 1)
+    print(f"🚀 Sent {sent_count} viral drafts in {elapsed}s!")
 
     if sent_count == 0:
         short_err = (" | ".join(errors)[:320]) or "No new unread articles right now."
         notify_telegram_text(
-            f"ℹ️ STAR BOY check complete: 0 new cards sent.\nDetails: {short_err}"
+            f"ℹ️ STAR BOY check complete ({elapsed}s): 0 new cards sent.\nDetails: {short_err}"
         )
 
 
