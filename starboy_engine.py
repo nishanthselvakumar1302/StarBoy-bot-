@@ -14,13 +14,10 @@ from urllib.parse import quote, urljoin
 import feedparser
 import requests
 from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageStat
-from google import genai
-from google.genai import types
 
 # ==============================================================================
-# CONFIGURATION & SECRETS
+# CONFIGURATION & SECRETS (GROQ-PRIMARY CLOUD ENGINE)
 # ==============================================================================
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
@@ -36,15 +33,11 @@ CARDS_PER_CATEGORY = 4
 CARD_WIDTH = 1080
 CARD_HEIGHT = 1080
 
-GEMINI_MODELS = [
-    "gemini-2.5-flash",
-    "gemini-2.0-flash",
-]
-
+# Ordered by highest free-tier TPM (30K TPM -> 12K TPM -> high RPD fallback)
 PREFERRED_GROQ_MODELS = [
-    "llama-3.3-70b-versatile",
     "meta-llama/llama-4-scout-17b-16e-instruct",
-    "qwen/qwen3-32b",
+    "llama-3.3-70b-versatile",
+    "openai/gpt-oss-20b",
     "llama-3.1-8b-instant",
 ]
 
@@ -87,9 +80,9 @@ CATEGORY_CONFIG = {
         "default_tag": "CINEMA UPDATE",
         "allowed_tags": ["CINEMA UPDATE", "CINEMA BUZZ"],
         "editorial_rule": (
-            "Select ONLY high-buzz Kollywood & South Cinema updates that fans immediately share: "
+            "Select ONLY high-buzz Kollywood & South Cinema updates fans immediately share: "
             "direct star/director quotes, official first-look posters, title announcements, cameo confirmations, or shooting-spot buzz. "
-            "Use 'CINEMA UPDATE' for verified news/official announcements and 'CINEMA BUZZ' ONLY for unconfirmed rumors or Reddit speculation. "
+            "Use 'CINEMA UPDATE' for verified news/official announcements and 'CINEMA BUZZ' ONLY for unconfirmed Reddit rumors. "
             "REJECT boring festival reviews or TV serial news."
         ),
         "ai_scene": "Dramatic Kollywood cinema premiere stage with golden spotlights and camera lens flare, dark moody obsidian background, photorealistic",
@@ -171,11 +164,10 @@ HEADERS = {
 }
 
 REDDIT_HEADERS = {
-    "User-Agent": "linux:starboy-news-engine:v5.2 (by /u/starboy_tn_media)",
+    "User-Agent": "linux:starboy-news-engine:v6.0 (by /u/starboy_tn_media)",
     "Accept": "application/json",
 }
 
-# Blocks publisher default fallback graphics (like The Hindu's greyscale crest image)
 BAD_IMAGE_KEYWORDS = [
     "logo", "default", "placeholder", "icon", "avatar", "sprite",
     "brand", "favicon", "1x1", "pixel", "banner-ad", "gstatic",
@@ -272,7 +264,7 @@ def score_trend_velocity(item: dict, cross_source_tokens: Counter) -> float:
     return score
 
 
-def fetch_reddit_trending(subreddits: list[str], bucket_name: str, seen_links: set, limit: int = 7) -> list:
+def fetch_reddit_trending(subreddits: list[str], bucket_name: str, seen_links: set, limit: int = 6) -> list:
     items = []
     now_ts = datetime.now(timezone.utc).timestamp()
     for sub in subreddits:
@@ -314,8 +306,8 @@ def fetch_reddit_trending(subreddits: list[str], bucket_name: str, seen_links: s
                 LINK_SOURCE_BUCKET[permalink] = bucket_name
                 engagement_points = min(220.0, (upvotes * 0.45) + (comments * 1.6))
                 items.append({
-                    "title": title[:160],
-                    "summary": f"[r/{sub}: {upvotes} upvotes, {comments} comments] {selftext[:120]}",
+                    "title": title[:140],
+                    "summary": f"[r/{sub}: {upvotes} upvotes, {comments} comments] {selftext[:90]}",
                     "link": permalink,
                     "age_hours": age_hours,
                     "base_engagement": engagement_points,
@@ -335,7 +327,7 @@ def fetch_candidates_for_category(cat_key: str, cfg: dict, seen_links: set) -> l
         try:
             resp = requests.get(url, headers=HEADERS, timeout=12)
             feed = feedparser.parse(resp.content)
-            for entry in feed.entries[:18]:
+            for entry in feed.entries[:16]:
                 age_hours = get_entry_age_hours(entry)
                 if age_hours > MAX_ARTICLE_AGE_HOURS:
                     continue
@@ -355,8 +347,8 @@ def fetch_candidates_for_category(cat_key: str, cfg: dict, seen_links: set) -> l
                         FEED_IMAGE_CACHE[link] = rss_img
                     LINK_SOURCE_BUCKET[link] = cat_key
                     raw_items.append({
-                        "title": title[:160],
-                        "summary": clean_summary[:120],
+                        "title": title[:140],
+                        "summary": clean_summary[:90],
                         "link": link,
                         "age_hours": age_hours,
                         "base_engagement": 22.0 if "youtube.com" in link else 12.0,
@@ -365,7 +357,7 @@ def fetch_candidates_for_category(cat_key: str, cfg: dict, seen_links: set) -> l
             print(f"⚠️ RSS error ({url}): {e}")
 
     if cfg["reddit"]:
-        reddit_items = fetch_reddit_trending(cfg["reddit"], cat_key, seen_links, limit=7)
+        reddit_items = fetch_reddit_trending(cfg["reddit"], cat_key, seen_links, limit=6)
         for r_item in reddit_items:
             if not any(x["link"] == r_item["link"] for x in raw_items):
                 raw_items.append(r_item)
@@ -381,43 +373,43 @@ def fetch_candidates_for_category(cat_key: str, cfg: dict, seen_links: set) -> l
         it["trend_score"] = round(score_trend_velocity(it, token_counts), 1)
     raw_items.sort(key=lambda x: x["trend_score"], reverse=True)
 
+    # Keep top 8 compact candidates so Groq free-tier TPM stays well within limits
     return [
         {
             "title": x["title"],
             "summary": x["summary"],
             "link": x["link"],
-            "trend_score": x["trend_score"],
+            "score": x["trend_score"],
         }
-        for x in raw_items[:10]
+        for x in raw_items[:8]
     ]
 
 
 # ==============================================================================
-# PER-CATEGORY AI EDITORIAL GENERATION (STRICT VERIFIED VS BUZZ ENFORCEMENT)
+# GROQ-ONLY AI EDITORIAL GENERATION (TPM-SAFE + VERIFIED VS BUZZ LOCK)
 # ==============================================================================
 def build_category_prompt(cat_key: str, cfg: dict, candidates: list, count: int = CARDS_PER_CATEGORY) -> str:
     allowed_str = ", ".join(f'"{t}"' for t in cfg["allowed_tags"])
-    return f"""You are Head Content Editor for @_.star._.boy.___ (a viral Tamil Nadu pop-culture, Kollywood & cricket Instagram page).
-Candidates below are pre-ranked by real-time `trend_score`. Pick ONLY the **{count} most viral, DM-shareable updates** and return ONLY valid JSON: {{"drafts": [...]}}.
+    return f"""Head Editor for @_.star._.boy.___ (Tamil Nadu pop-culture, Kollywood & cricket Instagram).
+Pick the **{count} most viral updates** from **{cfg['label']}** below and return ONLY valid JSON: {{"drafts": [...]}}.
 
-CATEGORY INSTRUCTION:
-{cfg['editorial_rule']}
+RULE: {cfg['editorial_rule']}
 
-STRICT RULES:
-1. Allowed `ribbon_tag` values ONLY: {allowed_str}. Never use the word "VIRAL".
-2. VERIFIED VS BUZZ RULE: If a candidate URL comes from a verified news publisher (thehindu.com, timesofindia, indianexpress, cinemaexpress, behindwoods, indiaglitz, galatta, espncricinfo, bbc), NEVER use a `BUZZ` tag—use verified tags (`CINEMA UPDATE`, `TN POLITICS`, `TAMIL NADU`, `SPORTS UPDATE`, `BREAKING NEWS`). Use `BUZZ` tags ONLY for `reddit.com` rumor/discussion links!
-3. FACTUAL GROUNDING: Stick strictly to the facts, names, and quotes in each candidate. Never invent cities or fake quotes.
-4. "source_link": Copy the exact non-empty "link" URL from the chosen candidate.
-5. "headline": High-curiosity uppercase 6-11 words (magazine cover style—if it's a star quote, include attribution like `"BACK WITH THE ONE" - ANIRUDH`).
-6. "subject_name": Single most famous star, leader, or cricketer in the story (or "" if none).
-7. "ai_visual_scene": Dramatic, text-free cinematic scene description (10-15 words) used only if no real photo exists.
-8. "caption": 2 punchy hook sentences + 1 natural fan debate question + `"Follow @_.star._.boy.___ for instant TN & Cinema alerts ⚡"` + 5 hashtags including #StarBoyNews.
+CONSTRAINTS:
+1. `ribbon_tag` ONLY from: {allowed_str}. Never use "VIRAL".
+2. VERIFIED VS BUZZ: For verified news domains (thehindu, timesofindia, indianexpress, cinemaexpress, behindwoods, indiaglitz, galatta, espncricinfo, bbc), NEVER use a `BUZZ` tag—use verified tags (`CINEMA UPDATE`, `TN POLITICS`, `TAMIL NADU`, `SPORTS UPDATE`, `BREAKING NEWS`). Use `BUZZ` tags ONLY for `reddit.com` links.
+3. Stick strictly to facts/names in the candidate. Never invent details.
+4. `source_link`: Exact URL from candidate.
+5. `headline`: Punchy uppercase 6-11 words (for star quotes use `"QUOTE" - SPEAKER NAME`).
+6. `subject_name`: Famous person's full name in the story (or "").
+7. `ai_visual_scene`: 10-14 word text-free scene prompt (fallback if no photo exists).
+8. `caption`: 2 punchy hook sentences + 1 fan debate question + `"Follow @_.star._.boy.___ for instant TN & Cinema alerts ⚡"` + 5 hashtags with #StarBoyNews.
 
 CANDIDATES:
 {json.dumps(candidates, ensure_ascii=False)}
 
-JSON SCHEMA:
-{{"drafts": [{{"category": "{cat_key}", "source_link": "https://...", "ribbon_tag": "{cfg['default_tag']}", "headline": "UPPERCASE HEADLINE OR QUOTE", "subject_name": "Star Name", "ai_visual_scene": "Cinematic editorial background description", "caption": "Caption + CTA + #hashtags"}}]}}"""
+JSON FORMAT:
+{{"drafts": [{{"category": "{cat_key}", "source_link": "https://...", "ribbon_tag": "{cfg['default_tag']}", "headline": "UPPERCASE HEADLINE", "subject_name": "Name", "ai_visual_scene": "Scene description", "caption": "Caption + CTA + #hashtags"}}]}}"""
 
 
 def parse_drafts_json(raw_text: str) -> list:
@@ -446,7 +438,6 @@ def sanitize_category_drafts(drafts: list, cat_key: str, cfg: dict) -> list:
         tag = d.get("ribbon_tag", "").upper().strip()
         if tag not in cfg["allowed_tags"]:
             tag = cfg["default_tag"]
-        # Hard enforcement: verified publisher URLs must never carry a BUZZ tag
         if "reddit.com" not in link.lower() and "BUZZ" in tag:
             tag = cfg["default_tag"]
         d["ribbon_tag"] = tag
@@ -485,86 +476,60 @@ def generate_category_drafts(
     cat_key: str, cfg: dict, candidates: list, groq_models: list
 ) -> tuple[list, str]:
     if not candidates:
-        return [], f"No fresh trending articles for {cat_key}."
+        return [], f"No fresh articles for {cat_key}."
+
+    if not GROQ_API_KEY:
+        return [], "Missing GROQ_API_KEY in GitHub Secrets."
 
     target_count = min(CARDS_PER_CATEGORY, len(candidates))
     prompt = build_category_prompt(cat_key, cfg, candidates, count=target_count)
     errors = []
 
-    if GEMINI_API_KEY:
+    for groq_model in groq_models:
         try:
-            client = (
-                genai.Client(vertexai=True, api_key=GEMINI_API_KEY)
-                if GEMINI_API_KEY.startswith("AQ.")
-                else genai.Client(api_key=GEMINI_API_KEY)
+            print(f"⚡ Drafting top {cat_key} trends with Groq ({groq_model})...")
+            resp = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {GROQ_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": groq_model,
+                    "temperature": 0.4,
+                    "max_tokens": 1600,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": "Return ONLY complete, valid JSON with key 'drafts'.",
+                        },
+                        {"role": "user", "content": prompt},
+                    ],
+                },
+                timeout=45,
             )
-            for model_name in GEMINI_MODELS:
-                try:
-                    print(f"🤖 Drafting top {cat_key} trends with {model_name}...")
-                    response = client.models.generate_content(
-                        model=model_name,
-                        contents=prompt,
-                        config=types.GenerateContentConfig(
-                            temperature=0.45,
-                            max_output_tokens=2600,
-                            response_mime_type="application/json",
-                        ),
-                    )
-                    drafts = sanitize_category_drafts(parse_drafts_json(response.text or ""), cat_key, cfg)
-                    if drafts:
-                        return drafts, ""
-                except Exception as e:
-                    err = f"{model_name}: {str(e)[:100]}"
-                    errors.append(err)
-                    print(f"⚠️ {err}")
+            if resp.status_code == 200:
+                content = resp.json()["choices"][0]["message"]["content"]
+                drafts = sanitize_category_drafts(parse_drafts_json(content), cat_key, cfg)
+                if drafts:
+                    return drafts, ""
+                err = f"{groq_model}: empty drafts"
+            elif resp.status_code == 429:
+                retry_sec = int(float(resp.headers.get("retry-after", "10"))) + 2
+                err = f"{groq_model} rate limited (429), sleeping {retry_sec}s..."
+                print(f"⚠️ {err}")
+                time.sleep(min(retry_sec, 20))
+            else:
+                err = f"{groq_model} ({resp.status_code}): {resp.text[:140]}"
+            errors.append(err)
+            print(f"⚠️ {err}")
         except Exception as e:
-            errors.append(str(e)[:100])
+            err = f"{groq_model}: {str(e)[:100]}"
+            errors.append(err)
+            print(f"⚠️ {err}")
 
-    if GROQ_API_KEY:
-        for groq_model in groq_models:
-            try:
-                print(f"⚡ Drafting top {cat_key} trends with Groq ({groq_model})...")
-                resp = requests.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {GROQ_API_KEY}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "model": groq_model,
-                        "temperature": 0.45,
-                        "max_tokens": 2600,
-                        "response_format": {"type": "json_object"},
-                        "messages": [
-                            {
-                                "role": "system",
-                                "content": "Return ONLY complete, valid JSON with key 'drafts'.",
-                            },
-                            {"role": "user", "content": prompt},
-                        ],
-                    },
-                    timeout=45,
-                )
-                if resp.status_code == 200:
-                    content = resp.json()["choices"][0]["message"]["content"]
-                    drafts = sanitize_category_drafts(parse_drafts_json(content), cat_key, cfg)
-                    if drafts:
-                        return drafts, ""
-                    err = f"{groq_model}: empty drafts"
-                elif resp.status_code == 429:
-                    err = f"{groq_model} rate limited (429), sleeping 8s..."
-                    print(f"⚠️ {err}")
-                    time.sleep(8)
-                else:
-                    err = f"{groq_model} ({resp.status_code}): {resp.text[:140]}"
-                errors.append(err)
-                print(f"⚠️ {err}")
-            except Exception as e:
-                err = f"{groq_model}: {str(e)[:100]}"
-                errors.append(err)
-                print(f"⚠️ {err}")
-
-    summary_err = " | ".join(errors[:2]) if errors else "No valid API key configured."
+    summary_err = " | ".join(errors[:2]) if errors else "Groq failed to generate drafts."
     return [], summary_err
 
 
@@ -631,7 +596,6 @@ def is_valid_image_url(url: str) -> bool:
 
 
 def is_blank_or_monochrome_graphic(img: Image.Image) -> bool:
-    """Detects flat greyscale/white publisher placeholder graphics like The Hindu's crest banner."""
     hsv = img.convert("HSV")
     s_channel = list(hsv.getdata(1))
     avg_saturation = sum(s_channel) / max(1, len(s_channel))
@@ -639,7 +603,6 @@ def is_blank_or_monochrome_graphic(img: Image.Image) -> bool:
     l_channel = list(img.convert("L").getdata())
     near_white_ratio = sum(1 for px in l_channel if px > 225) / max(1, len(l_channel))
 
-    # Reject washed-out monochrome line-art placeholders
     if avg_saturation < 14.0 and near_white_ratio > 0.55:
         return True
     return False
@@ -1030,7 +993,8 @@ def main():
                 batch_records.append({"index": next_idx, **draft})
             time.sleep(2.0)
 
-        time.sleep(3.5)
+        # 6-second pacing gap keeps Groq free-tier Tokens-Per-Minute well below cap
+        time.sleep(6.0)
 
     with open(PENDING_FILE, "w", encoding="utf-8") as f:
         json.dump(batch_records, f, indent=2, ensure_ascii=False)
