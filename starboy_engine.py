@@ -8,7 +8,7 @@ import calendar
 import textwrap
 from io import BytesIO
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from urllib.parse import quote, urljoin
 
@@ -17,7 +17,7 @@ import requests
 from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageStat
 
 # ==============================================================================
-# CONFIGURATION & SECRETS (FAST PARALLEL GROQ-PRIMARY ENGINE)
+# CONFIGURATION & SECRETS (1-CALL BATCHED GROQ ENGINE)
 # ==============================================================================
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -28,17 +28,19 @@ PENDING_FILE = "pending_batch.json"
 OUTPUT_DIR = "output_cards"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-MAX_ARTICLE_AGE_HOURS = 36
-CARDS_PER_CATEGORY = 4
+MAX_ARTICLE_AGE_HOURS = 48
+CARDS_PER_CATEGORY = 3
 
 CARD_WIDTH = 1080
 CARD_HEIGHT = 1080
 
+# Independent Groq model families (each has a separate daily token pool)
 PREFERRED_GROQ_MODELS = [
     "meta-llama/llama-4-scout-17b-16e-instruct",
-    "llama-3.3-70b-versatile",
-    "openai/gpt-oss-20b",
     "llama-3.1-8b-instant",
+    "llama-3.3-70b-versatile",
+    "qwen/qwen3-32b",
+    "moonshotai/kimi-k2-instruct",
 ]
 
 TREND_BOOST_KEYWORDS = {
@@ -62,7 +64,7 @@ TREND_BOOST_KEYWORDS = {
 
 CATEGORY_CONFIG = {
     "CINEMA": {
-        "label": "Kollywood & South Cinema Buzz",
+        "label": "Kollywood & South Cinema",
         "rss": [
             "https://www.cinemaexpress.com/feed",
             "https://www.behindwoods.com/rss/tamil-movies-cinema-news.xml",
@@ -78,16 +80,10 @@ CATEGORY_CONFIG = {
         "reddit": ["kollywood"],
         "default_tag": "CINEMA UPDATE",
         "allowed_tags": ["CINEMA UPDATE", "CINEMA BUZZ"],
-        "editorial_rule": (
-            "Select ONLY high-buzz Kollywood & South Cinema updates fans immediately share: "
-            "direct star/director quotes, official first-look posters, title announcements, cameo confirmations, or shooting-spot buzz. "
-            "Use 'CINEMA UPDATE' for verified news/official announcements and 'CINEMA BUZZ' ONLY for unconfirmed Reddit rumors. "
-            "REJECT boring festival reviews or TV serial news."
-        ),
         "ai_scene": "Dramatic Kollywood cinema premiere stage with golden spotlights and camera lens flare, dark moody obsidian background, photorealistic",
     },
     "TAMIL_NADU": {
-        "label": "Tamil Nadu Politics & City Trends",
+        "label": "Tamil Nadu Politics & City",
         "rss": [
             "https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss",
             "https://www.thehindu.com/news/cities/chennai/feeder/default.rss",
@@ -96,15 +92,10 @@ CATEGORY_CONFIG = {
         "reddit": ["TamilNadu", "Chennai"],
         "default_tag": "TAMIL NADU",
         "allowed_tags": ["TN POLITICS", "TAMIL NADU", "TN POLITICAL BUZZ"],
-        "editorial_rule": (
-            "Pick ONLY high-impact Tamil Nadu news: political clashes/speeches (TVK/Vijay, DMK/Stalin/Udhayanidhi, ADMK, NTK, BJP), "
-            "school/college holidays, court orders, or major Chennai/TN breaking events. "
-            "Use 'TN POLITICS' or 'TAMIL NADU' for verified news reports. Use 'TN POLITICAL BUZZ' ONLY for unconfirmed Reddit rumors."
-        ),
         "ai_scene": "Chennai iconic skyline and public rally stage under dramatic evening sky with warm golden light, photorealistic editorial photography",
     },
     "SPORTS": {
-        "label": "Cricket & Sports Trends",
+        "label": "Cricket & Sports",
         "rss": [
             "https://www.espncricinfo.com/rss/content/story/feeds/0.xml",
             "https://www.thehindu.com/sport/cricket/feeder/default.rss",
@@ -113,10 +104,6 @@ CATEGORY_CONFIG = {
         "reddit": ["Cricket", "csk"],
         "default_tag": "SPORTS UPDATE",
         "allowed_tags": ["SPORTS UPDATE", "SPORTS BUZZ"],
-        "editorial_rule": (
-            "Pick ONLY viral cricket & sports stories: player quotes, CSK/Dhoni/Ruturaj/Sanju Samson buzz, "
-            "Team India moments, or major match records. Use 'SPORTS UPDATE' for confirmed news and 'SPORTS BUZZ' ONLY for trade/auction rumors."
-        ),
         "ai_scene": "Packed cricket stadium under intense night floodlights with golden stadium haze, photorealistic sports magazine photography",
     },
     "INDIA_WORLD": {
@@ -130,10 +117,6 @@ CATEGORY_CONFIG = {
         "reddit": ["india"],
         "default_tag": "BREAKING NEWS",
         "allowed_tags": ["BREAKING NEWS", "TECH & FUTURE", "GOOD NEWS", "WORLD BUZZ"],
-        "editorial_rule": (
-            "Pick ONLY viral national announcements, major global breaking news, or big AI/tech milestones. "
-            "Use 'BREAKING NEWS', 'TECH & FUTURE', or 'GOOD NEWS' for verified reports; use 'WORLD BUZZ' ONLY for unconfirmed rumors."
-        ),
         "ai_scene": "Futuristic glowing digital globe and modern metropolitan skyline at night, dark obsidian and gold accents, photorealistic",
     },
 }
@@ -163,7 +146,7 @@ HEADERS = {
 }
 
 REDDIT_HEADERS = {
-    "User-Agent": "linux:starboy-news-engine:v7.0 (by /u/starboy_tn_media)",
+    "User-Agent": "linux:starboy-news-engine:v8.0 (by /u/starboy_tn_media)",
     "Accept": "application/json",
 }
 
@@ -240,7 +223,7 @@ def extract_rss_entry_image(entry, base_url: str) -> str:
 
 
 # ==============================================================================
-# PARALLEL RSS & REDDIT TREND ENGINE (FETCHES ALL SOURCES IN ~5 SECONDS)
+# PARALLEL RSS & REDDIT TREND ENGINE
 # ==============================================================================
 def score_trend_velocity(item: dict, cross_source_tokens: Counter) -> float:
     title_lower = item["title"].lower()
@@ -259,7 +242,7 @@ def score_trend_velocity(item: dict, cross_source_tokens: Counter) -> float:
             score += 18.0 * (cross_source_tokens[w] - 1)
 
     age_hours = item.get("age_hours", 10.0)
-    score += max(0.0, (MAX_ARTICLE_AGE_HOURS - age_hours) * 1.5)
+    score += max(0.0, (MAX_ARTICLE_AGE_HOURS - age_hours) * 1.2)
     return score
 
 
@@ -284,19 +267,19 @@ def _fetch_single_rss(url: str) -> list[dict]:
 
             if link and title:
                 results.append({
-                    "title": title[:140],
-                    "summary": clean_summary[:90],
+                    "title": title[:130],
+                    "summary": clean_summary[:75],
                     "link": link,
                     "age_hours": age_hours,
                     "base_engagement": 22.0 if "youtube.com" in link else 12.0,
                     "img": extract_rss_entry_image(entry, link),
                 })
-    except Exception as e:
-        print(f"⚠️ RSS skipped ({url}): {e}")
+    except Exception:
+        pass
     return results
 
 
-def _fetch_single_subreddit(sub: str, limit: int = 6) -> list[dict]:
+def _fetch_single_subreddit(sub: str, limit: int = 5) -> list[dict]:
     items = []
     now_ts = datetime.now(timezone.utc).timestamp()
     url = f"https://www.reddit.com/r/{sub}/hot.json?limit=25"
@@ -321,7 +304,6 @@ def _fetch_single_subreddit(sub: str, limit: int = 6) -> list[dict]:
 
             title = html.unescape(post.get("title", "")).strip()
             permalink = f"https://www.reddit.com{post.get('permalink', '')}".strip()
-            selftext = re.sub(r"\s+", " ", html.unescape(post.get("selftext", ""))).strip()
             if not title or not permalink:
                 continue
             if any(skip in title.lower() for skip in ["weekly", "megathread", "daily discussion", "mod post", "trailer thread"]):
@@ -334,22 +316,21 @@ def _fetch_single_subreddit(sub: str, limit: int = 6) -> list[dict]:
 
             engagement_points = min(220.0, (upvotes * 0.45) + (comments * 1.6))
             items.append({
-                "title": title[:140],
-                "summary": f"[r/{sub}: {upvotes} upvotes, {comments} comments] {selftext[:90]}",
+                "title": title[:130],
+                "summary": f"[r/{sub}: {upvotes} upvotes]",
                 "link": permalink,
                 "age_hours": age_hours,
                 "base_engagement": engagement_points,
                 "img": raw_img_url if raw_img_url.startswith("http") else "",
             })
-    except Exception as e:
-        print(f"⚠️ Reddit r/{sub} skipped: {e}")
+    except Exception:
+        pass
 
     items.sort(key=lambda x: x["base_engagement"], reverse=True)
     return items[:limit]
 
 
 def fetch_all_categories_parallel(seen_links: set) -> dict[str, list]:
-    """Fetches all RSS & Reddit feeds across all 4 categories in parallel (~5s total)."""
     print("⚡ Fetching all RSS, YouTube & Reddit feeds in parallel...")
     tasks = []
     with ThreadPoolExecutor(max_workers=14) as executor:
@@ -357,7 +338,7 @@ def fetch_all_categories_parallel(seen_links: set) -> dict[str, list]:
             for rss_url in cfg["rss"]:
                 tasks.append((cat_key, executor.submit(_fetch_single_rss, rss_url)))
             for sub in cfg["reddit"]:
-                tasks.append((cat_key, executor.submit(_fetch_single_subreddit, sub, 6)))
+                tasks.append((cat_key, executor.submit(_fetch_single_subreddit, sub, 5)))
 
     grouped_raw: dict[str, list] = {k: [] for k in CATEGORY_CONFIG}
     seen_batch_links = set(seen_links)
@@ -392,38 +373,43 @@ def fetch_all_categories_parallel(seen_links: set) -> dict[str, list]:
                 "title": x["title"],
                 "summary": x["summary"],
                 "link": x["link"],
-                "score": x["trend_score"],
             }
-            for x in raw_items[:8]
+            for x in raw_items[:5]
         ]
     return ranked_by_cat
 
 
 # ==============================================================================
-# GROQ-ONLY AI EDITORIAL GENERATION (TPM-SAFE + VERIFIED VS BUZZ LOCK)
+# SINGLE-CALL BATCHED GROQ ENGINE (USES 75% FEWER TOKENS + INSTANT FAILOVER)
 # ==============================================================================
-def build_category_prompt(cat_key: str, cfg: dict, candidates: list, count: int = CARDS_PER_CATEGORY) -> str:
-    allowed_str = ", ".join(f'"{t}"' for t in cfg["allowed_tags"])
+def build_batched_prompt(ranked_by_cat: dict[str, list]) -> str:
     return f"""Head Editor for @_.star._.boy.___ (Tamil Nadu pop-culture, Kollywood & cricket Instagram).
-Pick the **{count} most viral updates** from **{cfg['label']}** below and return ONLY valid JSON: {{"drafts": [...]}}.
+From each non-empty category in CANDIDATES below, pick up to **{CARDS_PER_CATEGORY} most viral updates** and return ONLY valid JSON: {{"drafts": [...]}}.
 
-RULE: {cfg['editorial_rule']}
+EDITORIAL RULES:
+- CINEMA: Pick ONLY Kollywood/South star quotes (`"QUOTE" - SPEAKER NAME`), first-look posters, cameo confirmations, or shooting-spot updates. Skip boring festival reviews.
+- TAMIL_NADU: Pick major TN political clashes/speeches (TVK, DMK, ADMK, NTK, BJP), holidays, court orders, or viral Chennai news.
+- SPORTS: Pick viral cricket quotes, CSK/Dhoni/Sanju Samson buzz, or Team India highlights.
+- INDIA_WORLD: Pick major national breaking news, global headlines, or big AI/tech milestones.
 
-CONSTRAINTS:
-1. `ribbon_tag` ONLY from: {allowed_str}. Never use "VIRAL".
-2. VERIFIED VS BUZZ: For verified news domains (thehindu, timesofindia, indianexpress, cinemaexpress, behindwoods, indiaglitz, galatta, espncricinfo, bbc), NEVER use a `BUZZ` tag—use verified tags (`CINEMA UPDATE`, `TN POLITICS`, `TAMIL NADU`, `SPORTS UPDATE`, `BREAKING NEWS`). Use `BUZZ` tags ONLY for `reddit.com` links.
-3. Stick strictly to facts/names in the candidate. Never invent details.
-4. `source_link`: Exact URL from candidate.
-5. `headline`: Punchy uppercase 6-11 words (for star quotes use `"QUOTE" - SPEAKER NAME`).
-6. `subject_name`: Famous person's full name in the story (or "").
-7. `ai_visual_scene`: 10-14 word text-free scene prompt (fallback if no photo exists).
-8. `caption`: 2 punchy hook sentences + 1 fan debate question + `"Follow @_.star._.boy.___ for instant TN & Cinema alerts ⚡"` + 5 hashtags with #StarBoyNews.
+TAG & FACT RULES:
+1. Allowed `ribbon_tag` by category:
+   - CINEMA: "CINEMA UPDATE", "CINEMA BUZZ"
+   - TAMIL_NADU: "TN POLITICS", "TAMIL NADU", "TN POLITICAL BUZZ"
+   - SPORTS: "SPORTS UPDATE", "SPORTS BUZZ"
+   - INDIA_WORLD: "BREAKING NEWS", "TECH & FUTURE", "GOOD NEWS", "WORLD BUZZ"
+2. VERIFIED VS BUZZ: For verified news domains (thehindu, timesofindia, indianexpress, cinemaexpress, behindwoods, indiaglitz, galatta, espncricinfo, bbc), NEVER use a `BUZZ` tag. Use `BUZZ` tags ONLY for `reddit.com` links.
+3. Never invent facts. Copy exact `source_link` from candidate.
+4. `headline`: Punchy uppercase 6-11 words.
+5. `subject_name`: Famous person's full name in the story (or "").
+6. `ai_visual_scene`: 10-12 word text-free scene prompt (fallback if no photo exists).
+7. `caption`: 2 punchy hook sentences + 1 fan debate question + `"Follow @_.star._.boy.___ for instant TN & Cinema alerts ⚡"` + 5 hashtags with #StarBoyNews.
 
 CANDIDATES:
-{json.dumps(candidates, ensure_ascii=False)}
+{json.dumps(ranked_by_cat, ensure_ascii=False)}
 
 JSON FORMAT:
-{{"drafts": [{{"category": "{cat_key}", "source_link": "https://...", "ribbon_tag": "{cfg['default_tag']}", "headline": "UPPERCASE HEADLINE", "subject_name": "Name", "ai_visual_scene": "Scene description", "caption": "Caption + CTA + #hashtags"}}]}}"""
+{{"drafts": [{{"category": "CINEMA", "source_link": "https://...", "ribbon_tag": "CINEMA UPDATE", "headline": "UPPERCASE HEADLINE", "subject_name": "Name", "ai_visual_scene": "Scene description", "caption": "Caption + CTA + #hashtags"}}]}}"""
 
 
 def parse_drafts_json(raw_text: str) -> list:
@@ -440,28 +426,40 @@ def parse_drafts_json(raw_text: str) -> list:
     return []
 
 
-def sanitize_category_drafts(drafts: list, cat_key: str, cfg: dict) -> list:
+def sanitize_all_drafts(drafts: list) -> list:
     fixed = []
     seen = set()
+    cat_counts: Counter = Counter()
+
     for d in drafts:
         link = d.get("source_link", "").strip()
         if not link or link in seen:
             continue
-        seen.add(link)
-        d["category"] = cat_key
+        cat_key = LINK_SOURCE_BUCKET.get(link) or d.get("category", "CINEMA").upper().strip()
+        if cat_key not in CATEGORY_CONFIG:
+            cat_key = "CINEMA"
+        if cat_counts[cat_key] >= CARDS_PER_CATEGORY:
+            continue
+
+        cfg = CATEGORY_CONFIG[cat_key]
         tag = d.get("ribbon_tag", "").upper().strip()
         if tag not in cfg["allowed_tags"]:
             tag = cfg["default_tag"]
         if "reddit.com" not in link.lower() and "BUZZ" in tag:
             tag = cfg["default_tag"]
+
+        d["category"] = cat_key
         d["ribbon_tag"] = tag
+        seen.add(link)
+        cat_counts[cat_key] += 1
         fixed.append(d)
-    return fixed[:CARDS_PER_CATEGORY]
+
+    return fixed
 
 
 def get_available_groq_models() -> list:
     skip_keywords = [
-        "whisper", "guard", "tts", "embed", "vision",
+        "whisper", "guard", "tts", "embed", "vision", "gpt-oss",
         "orpheus", "safeguard", "arabic", "allam", "compound",
     ]
     try:
@@ -480,28 +478,27 @@ def get_available_groq_models() -> list:
             remaining = [m for m in all_ids if m not in ordered]
             combined = ordered + remaining
             if combined:
-                return combined[:4]
+                return combined[:6]
     except Exception as e:
         print(f"⚠️ Could not fetch Groq model list: {e}")
     return PREFERRED_GROQ_MODELS
 
 
-def generate_category_drafts(
-    cat_key: str, cfg: dict, candidates: list, groq_models: list
-) -> tuple[list, str]:
-    if not candidates:
-        return [], f"No fresh articles for {cat_key}."
+def generate_batched_drafts(ranked_by_cat: dict[str, list]) -> tuple[list, str]:
+    non_empty = {k: v for k, v in ranked_by_cat.items() if v}
+    if not non_empty:
+        return [], "No fresh unread articles across any category right now."
 
     if not GROQ_API_KEY:
         return [], "Missing GROQ_API_KEY in GitHub Secrets."
 
-    target_count = min(CARDS_PER_CATEGORY, len(candidates))
-    prompt = build_category_prompt(cat_key, cfg, candidates, count=target_count)
+    prompt = build_batched_prompt(non_empty)
+    groq_models = get_available_groq_models()
     errors = []
 
     for groq_model in groq_models:
         try:
-            print(f"⚡ Drafting top {cat_key} trends with Groq ({groq_model})...")
+            print(f"⚡ Generating all category drafts in 1 call with Groq ({groq_model})...")
             resp = requests.post(
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={
@@ -511,7 +508,7 @@ def generate_category_drafts(
                 json={
                     "model": groq_model,
                     "temperature": 0.4,
-                    "max_tokens": 1500,
+                    "max_tokens": 2400,
                     "response_format": {"type": "json_object"},
                     "messages": [
                         {
@@ -521,30 +518,30 @@ def generate_category_drafts(
                         {"role": "user", "content": prompt},
                     ],
                 },
-                timeout=30,
+                timeout=35,
             )
             if resp.status_code == 200:
                 content = resp.json()["choices"][0]["message"]["content"]
-                drafts = sanitize_category_drafts(parse_drafts_json(content), cat_key, cfg)
+                drafts = sanitize_all_drafts(parse_drafts_json(content))
                 if drafts:
                     return drafts, ""
                 err = f"{groq_model}: empty drafts"
             elif resp.status_code == 429:
-                retry_sec = int(float(resp.headers.get("retry-after", "6"))) + 1
-                err = f"{groq_model} rate limited (429), sleeping {retry_sec}s..."
-                print(f"⚠️ {err}")
-                time.sleep(min(retry_sec, 12))
+                retry_sec = int(float(resp.headers.get("retry-after", "30")))
+                err = f"{groq_model}: 429 (retry {retry_sec}s)"
+                # Only wait if cooldown is short; otherwise switch model family immediately
+                if retry_sec <= 12:
+                    time.sleep(retry_sec + 1)
             else:
-                err = f"{groq_model} ({resp.status_code}): {resp.text[:140]}"
+                err = f"{groq_model} ({resp.status_code}): {resp.text[:110]}"
             errors.append(err)
             print(f"⚠️ {err}")
         except Exception as e:
-            err = f"{groq_model}: {str(e)[:100]}"
+            err = f"{groq_model}: {str(e)[:90]}"
             errors.append(err)
             print(f"⚠️ {err}")
 
-    summary_err = " | ".join(errors[:2]) if errors else "Groq failed to generate drafts."
-    return [], summary_err
+    return [], " | ".join(errors[:3])
 
 
 # ==============================================================================
@@ -966,41 +963,34 @@ def send_to_telegram(image_path: str, draft: dict, index: int) -> bool:
 def main():
     t0 = time.time()
     seen_links = load_history()
-    groq_models = get_available_groq_models() if GROQ_API_KEY else []
 
-    # Step 1: Fetch & rank all 25 RSS/YouTube/Reddit feeds in parallel (~5s)
+    # Step 1: Fetch all RSS/YouTube/Reddit feeds in parallel (~5s)
     ranked_by_cat = fetch_all_categories_parallel(seen_links)
+
+    # Step 2: Generate all category drafts in 1 single Groq call (~4s)
+    drafts, err = generate_batched_drafts(ranked_by_cat)
+
+    # Step 3: Download all cover photos in parallel (~5s)
+    photos = []
+    if drafts:
+        with ThreadPoolExecutor(max_workers=6) as img_exec:
+            photos = list(img_exec.map(get_cover_photo, drafts))
 
     sent_count = 0
     batch_records = []
-    errors = []
 
-    for cat_key, cfg in CATEGORY_CONFIG.items():
-        candidates = ranked_by_cat.get(cat_key, [])
-        drafts, err = generate_category_drafts(cat_key, cfg, candidates, groq_models)
-        if err:
-            errors.append(f"{cat_key}: {err}")
-        if not drafts:
+    for draft, raw_photo in zip(drafts, photos):
+        next_idx = sent_count + 1
+        card_path = render_news_card_with_photo(draft, raw_photo, next_idx)
+        if not card_path:
             continue
-
-        # Step 2: Pre-fetch cover photos for this category in parallel (~4-6s)
-        with ThreadPoolExecutor(max_workers=4) as img_exec:
-            photos = list(img_exec.map(get_cover_photo, drafts))
-
-        for draft, raw_photo in zip(drafts, photos):
-            next_idx = sent_count + 1
-            card_path = render_news_card_with_photo(draft, raw_photo, next_idx)
-            if not card_path:
-                continue
-            if send_to_telegram(card_path, draft, next_idx):
-                sent_count += 1
-                src = draft.get("source_link", "")
-                if src:
-                    seen_links.add(src)
-                batch_records.append({"index": next_idx, **draft})
-            time.sleep(0.6)
-
-        time.sleep(3.5)
+        if send_to_telegram(card_path, draft, next_idx):
+            sent_count += 1
+            src = draft.get("source_link", "")
+            if src:
+                seen_links.add(src)
+            batch_records.append({"index": next_idx, **draft})
+        time.sleep(0.5)
 
     with open(PENDING_FILE, "w", encoding="utf-8") as f:
         json.dump(batch_records, f, indent=2, ensure_ascii=False)
@@ -1010,7 +1000,7 @@ def main():
     print(f"🚀 Sent {sent_count} viral drafts in {elapsed}s!")
 
     if sent_count == 0:
-        short_err = (" | ".join(errors)[:320]) or "No new unread articles right now."
+        short_err = err[:320] or "No new unread articles right now."
         notify_telegram_text(
             f"ℹ️ STAR BOY check complete ({elapsed}s): 0 new cards sent.\nDetails: {short_err}"
         )
