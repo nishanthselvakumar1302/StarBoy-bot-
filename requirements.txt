@@ -2,3 +2,4 @@ google-genai
 feedparser
 requests
 pillow
+tavily-python
