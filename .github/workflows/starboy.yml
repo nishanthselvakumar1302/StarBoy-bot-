@@ -64,8 +64,19 @@ jobs:
             git pull --rebase origin main
             python3 - << 'EOF'
           import json, os
-          old = json.load(open("history.json", encoding="utf-8")) if os.path.exists("history.json") else []
-          new = json.load(open("/tmp/new_history.json", encoding="utf-8"))
+
+          def safe_load(path):
+              if not os.path.exists(path):
+                  return []
+              try:
+                  with open(path, encoding="utf-8") as f:
+                      data = json.load(f)
+                      return data if isinstance(data, list) else []
+              except Exception:
+                  return []
+
+          old = safe_load("history.json")
+          new = safe_load("/tmp/new_history.json")
           merged = list(dict.fromkeys(old + new))[-1000:]
           with open("history.json", "w", encoding="utf-8") as f:
               json.dump(merged, f, indent=2, ensure_ascii=False)
