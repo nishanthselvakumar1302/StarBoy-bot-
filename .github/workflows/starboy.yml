@@ -16,7 +16,6 @@ on:
     - cron: '0 17 * * *'
   workflow_dispatch:
 
-# Queues overlapping triggers so two runs do not collide on history.json
 concurrency:
   group: starboy-news-engine
   cancel-in-progress: false
@@ -44,6 +43,7 @@ jobs:
       - name: Run STAR BOY News Engine
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python starboy_engine.py
@@ -67,17 +67,24 @@ jobs:
 
           def safe_load(path):
               if not os.path.exists(path):
-                  return []
+                  return {"urls": [], "titles": []}
               try:
                   with open(path, encoding="utf-8") as f:
                       data = json.load(f)
-                      return data if isinstance(data, list) else []
+                      if isinstance(data, list):
+                          return {"urls": data, "titles": []}
+                      if isinstance(data, dict):
+                          return {"urls": data.get("urls", []), "titles": data.get("titles", [])}
               except Exception:
-                  return []
+                  pass
+              return {"urls": [], "titles": []}
 
           old = safe_load("history.json")
           new = safe_load("/tmp/new_history.json")
-          merged = list(dict.fromkeys(old + new))[-1000:]
+          merged = {
+              "urls": list(dict.fromkeys(old["urls"] + new["urls"]))[-1000:],
+              "titles": list(dict.fromkeys(old["titles"] + new["titles"]))[-250:],
+          }
           with open("history.json", "w", encoding="utf-8") as f:
               json.dump(merged, f, indent=2, ensure_ascii=False)
           EOF
