@@ -52,20 +52,29 @@ jobs:
         run: |
           git config user.name "StarBoy Bot"
           git config user.email "bot@users.noreply.github.com"
-          if ! git diff --quiet history.json; then
+
+          if [ ! -f history.json ]; then
+            echo "history.json was not created by starboy_engine.py"
+            exit 0
+          fi
+
+          if [ -n "$(git status --porcelain history.json)" ]; then
             cp history.json /tmp/new_history.json
-            git checkout -- history.json
+            git checkout -- history.json 2>/dev/null || rm -f history.json
             git pull --rebase origin main
-            python3 -c '
-          import json
-          old = json.load(open("history.json", encoding="utf-8"))
+            python3 - << 'EOF'
+          import json, os
+          old = json.load(open("history.json", encoding="utf-8")) if os.path.exists("history.json") else []
           new = json.load(open("/tmp/new_history.json", encoding="utf-8"))
           merged = list(dict.fromkeys(old + new))[-1000:]
-          json.dump(merged, open("history.json", "w", encoding="utf-8"), indent=2, ensure_ascii=False)
-          '
-            git add history.json
+          with open("history.json", "w", encoding="utf-8") as f:
+              json.dump(merged, f, indent=2, ensure_ascii=False)
+          EOF
+            git add -f history.json
             if ! git diff --quiet --staged; then
-              git commit -m "Update posted news history"
-              git push
+              git commit -m "Update posted news history [skip ci]"
+              git push origin main
             fi
+          else
+            echo "No changes to history.json"
           fi
