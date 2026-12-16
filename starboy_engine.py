@@ -18,7 +18,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageStat, ImageFilte
 from tavily import TavilyClient
 
 # ==============================================================================
-# CONFIGURATION & SECRETS (v20: COLLECT-FIRST -> AUTO-CATEGORIZE -> 10 CARDS/RUN)
+# CONFIGURATION & SECRETS (v21: CLEAN BODY + RELIABLE GROQ + 10 COMPLETE CARDS)
 # ==============================================================================
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "").strip()
@@ -31,20 +31,20 @@ OUTPUT_DIR = "output_cards"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 TARGET_TOTAL_CARDS = 10
-MAX_CARDS_PER_DOMAIN = 3
+MAX_CARDS_PER_DOMAIN = 4
 MAX_ARTICLE_AGE_HOURS = 36
 CARD_WIDTH = 1080
 CARD_HEIGHT = 1350  # 4:5 Full-Screen Instagram Portrait (Pubity style)
 
 PREFERRED_GROQ_MODELS = [
     "llama-3.3-70b-versatile",
-    "meta-llama/llama-4-scout-17b-16e-instruct",
     "llama-3.1-8b-instant",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
 ]
 
 GOOGLE_TRENDS_INDIA_RSS = "https://trends.google.com/trending/rss?geo=IN"
 
-# 1. Unified Portal Sources (No hardcoded category — categorized dynamically from content)
+# 1. Direct Live Scraping of All Requested Tamil, Cinema & World Portals
 DIRECT_PORTAL_PAGES = [
     {
         "url": "https://www.dailythanthi.com/cinema/cinemanews",
@@ -166,7 +166,6 @@ UNIFIED_RSS_FEEDS = [
     "https://indianexpress.com/section/world/feed/",
 ]
 
-# Dynamic Category Hashtag Map (assigned AFTER content analysis)
 CATEGORY_HASHTAGS = {
     "KOLLYWOOD_VIRAL": "#Kollywood #TamilCinema #Chennai #TrendingTamil #StarBoy",
     "TN_TRENDING": "#TamilNadu #Chennai #TNNews #ChennaiUpdates #StarBoy",
@@ -178,7 +177,6 @@ CATEGORY_HASHTAGS = {
 BLOCKED_DOMAINS = ("behindwoods.com",)
 
 SERIAL_AND_JUNK_PATTERNS = [
-    # Tamil TV Serials & Reality Promos
     "serial", "mega serial", "tv show", "episode", "promo", "suntv serial",
     "vijay tv", "zee tamil", "colors tamil", "kalaignar tv",
     "ethirneechal", "siragadikka aasai", "kayal", "pandian stores",
@@ -189,7 +187,6 @@ SERIAL_AND_JUNK_PATTERNS = [
     "bigg boss", "cooku with comali", "super singer",
     "சீரியல்", "எதிர்நீச்சல்", "சிறகடிக்க ஆசை", "கயல்", "பாண்டியன் ஸ்டோர்ஸ்",
     "சிங்கப்பெண்ணே", "மகாநதி", "பாக்கியலட்சுமி", "கார்த்திகை தீபம்", "பிக் பாஸ்",
-    # Non-viral & Telugu noise
     "horoscope", "panchang", "gold rate", "silver rate", "petrol price",
     "diesel price", "tender", "e-tender", "corrigendum", "gazette",
     "review meeting held", "grievance day", "awareness camp", "memorandum submitted",
@@ -197,6 +194,14 @@ SERIAL_AND_JUNK_PATTERNS = [
     "telugu", "tollywood", "hyderabad", "andhra", "mahesh babu", "allu arjun",
     "prabhas", "jr ntr", "ram charan", "nani", "balakrishna",
 ]
+
+BOILERPLATE_PARAGRAPH_PATTERNS = (
+    "account subscription", "premium stories", "unlock these with",
+    "the view from india", "first day first show", "today's cache",
+    "copyright", "all rights reserved", "follow us on", "subscribe",
+    "cookie", "updated on :", "published on :", "copied", "read more",
+    "click here", "join our whatsapp", "telegram channel", "download app",
+)
 
 OLD_YEAR_REGEX = re.compile(r"\b(201[0-9]|202[0-5])\b")
 TAMIL_CHAR_REGEX = re.compile(r"[\u0B80-\u0BFF]")
@@ -271,27 +276,30 @@ STOP_WORDS = {
 # CONTENT-BASED AUTO-CATEGORIZER & TEXT CLEANING
 # ==============================================================================
 def classify_story_by_content(title: str, body: str, link: str) -> str:
-    """Collects first, then classifies dynamically based on actual story content."""
     lower_link = link.lower()
     if "instagram.com" in lower_link:
         return "INSTAGRAM_TN_BUZZ"
 
-    combined = f"{title} {body}".lower()
+    # Classify strictly from title + clean summary so footer words never misclassify TN news
+    combined = f"{title} {body[:260]}".lower()
     cinema_hits = sum(1 for kw in CINEMA_KEYWORDS if kw in combined)
     sports_hits = sum(1 for kw in SPORTS_KEYWORDS if kw in combined)
     tn_hits = sum(1 for kw in TN_KEYWORDS if kw in combined)
 
     if sports_hits >= 2 and sports_hits > cinema_hits:
         return "SPORTS_VIRAL"
-    if cinema_hits >= 1 and cinema_hits >= tn_hits:
+    if tn_hits >= 1 and tn_hits >= cinema_hits:
+        return "TN_TRENDING"
+    if cinema_hits >= 1:
         return "KOLLYWOOD_VIRAL"
-    if tn_hits >= 1 or any(d in lower_link for d in ("chennailist.com", "dtnext.in", "news7tamil.live", "dailythanthi.com")):
+    if any(d in lower_link for d in ("chennailist.com", "dtnext.in", "news7tamil.live", "dailythanthi.com")):
         return "TN_TRENDING"
     return "WORLD_VIRAL"
 
 
 def clean_ellipsis_and_noise(text: str) -> str:
     t = html.unescape(text or "").strip()
+    t = re.sub(r"Updated on\s*:\s*\d{1,2}\s+[A-Za-z]+\s+\d{4},?\s*\d{1,2}:\d{2}\s*(?:am|pm)?\s*(?:Copied)?", " ", t, flags=re.IGNORECASE)
     t = re.sub(r"(\s*[\.…]{2,}\s*)+$", "", t)
     t = re.sub(r"\s*[\.…]{3,}\s*", " ", t)
     t = re.sub(r"[\s:;,\-–—]+$", "", t)
@@ -315,6 +323,24 @@ def force_english_only(text: str) -> str:
     cleaned = clean_ellipsis_and_noise(text)
     cleaned = re.sub(r"[^\x00-\x7F₹‘’“”–—]+", " ", cleaned)
     return clean_ellipsis_and_noise(cleaned)
+
+
+def make_complete_short_headline(clean_title: str, max_words: int = 11) -> str:
+    """Builds a complete headline without chopping mid-clause."""
+    for sep in (" | ", " - ", " – ", " — "):
+        if sep in clean_title:
+            parts = [p.strip() for p in clean_title.split(sep) if len(p.strip().split()) >= 4]
+            if parts:
+                clean_title = max(parts, key=lambda s: len(s.split()) if len(s.split()) <= max_words else 0) or parts[0]
+                break
+    words = clean_title.split()
+    if len(words) <= max_words:
+        return clean_title.upper()
+    if ";" in clean_title:
+        first_clause = clean_title.split(";")[0].strip()
+        if len(first_clause.split()) >= 4:
+            return first_clause.upper()
+    return " ".join(words[:max_words]).upper()
 
 
 def normalize_url(url: str) -> str:
@@ -417,7 +443,7 @@ def is_valid_story(title: str, summary: str, link: str) -> bool:
 
 
 # ==============================================================================
-# STAGE 1: UNIFIED COLLECTION FROM ALL PORTALS (NO BEHINDWOODS)
+# STAGE 1: UNIFIED COLLECTION FROM ALL PORTALS
 # ==============================================================================
 def fetch_live_google_trends_tokens() -> set[str]:
     trend_tokens: set[str] = set()
@@ -633,7 +659,7 @@ def cluster_and_dedupe_candidates(ranked_items: list[dict], max_keep: int) -> li
 
 
 # ==============================================================================
-# STAGE 4: PHOTO + FULL ARTICLE BODY EXTRACTION + CONTENT CATEGORIZATION
+# STAGE 4: PHOTO + CLEAN ARTICLE BODY EXTRACTION
 # ==============================================================================
 def is_valid_image_url(url: str) -> bool:
     if not url or not url.startswith("http"):
@@ -688,20 +714,35 @@ def extract_article_details_from_html(html_text: str, fallback_title: str, fallb
         if len(cand) >= len(full_title) and not OLD_YEAR_REGEX.search(cand):
             full_title = cand[:220]
 
-    paragraphs = re.findall(r"<p[^>]*>([\s\S]*?)</p>", html_text, re.IGNORECASE)
+    # Prefer clean og:description first so site navigation/subscription menus never pollute the text
+    og_desc = ""
+    og_d = re.search(r'<meta[^>]+property=["\']og:description["\'][^>]+content=["\']([^"\']+)["\']', html_text, re.IGNORECASE)
+    if not og_d:
+        og_d = re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:description["\']', html_text, re.IGNORECASE)
+    if og_d:
+        og_desc = clean_ellipsis_and_noise(og_d.group(1))
+
+    # Strip header, nav, footer, aside before scanning paragraphs
+    body_zone = re.sub(r"<(header|nav|footer|aside|script|style)[^>]*>[\s\S]*?</\1>", " ", html_text, flags=re.IGNORECASE)
+    paragraphs = re.findall(r"<p[^>]*>([\s\S]*?)</p>", body_zone, re.IGNORECASE)
     clean_paras = []
     for p in paragraphs:
         txt = clean_ellipsis_and_noise(re.sub(r"<[^>]+>", " ", p))
-        if len(txt) >= 55 and not any(skip in txt.lower() for skip in ("copyright", "all rights reserved", "follow us on", "subscribe", "cookie")):
-            clean_paras.append(txt)
-        if len(" ".join(clean_paras)) >= 650:
+        low = txt.lower()
+        if len(txt) < 60:
+            continue
+        if any(bp in low for bp in BOILERPLATE_PARAGRAPH_PATTERNS):
+            continue
+        clean_paras.append(txt)
+        if len(" ".join(clean_paras)) >= 600:
             break
 
-    full_body = " ".join(clean_paras)[:750] if clean_paras else fallback_summary
-    if not full_body:
-        og_d = re.search(r'<meta[^>]+property=["\']og:description["\'][^>]+content=["\']([^"\']+)["\']', html_text, re.IGNORECASE)
-        if og_d:
-            full_body = clean_ellipsis_and_noise(og_d.group(1))[:500]
+    if clean_paras:
+        full_body = " ".join(clean_paras)[:700]
+    elif len(og_desc) >= 40:
+        full_body = og_desc[:550]
+    else:
+        full_body = fallback_summary
 
     return full_title, full_body
 
@@ -753,7 +794,7 @@ def fetch_exact_article_photo_and_body(item: dict) -> tuple[Image.Image | None, 
 
 def discover_photo_verified_stories(history: dict) -> tuple[list[dict], dict[str, Image.Image]]:
     live_trends = fetch_live_google_trends_tokens()
-    print("⚡ Step 1: Collecting all trending news across DailyThanthi, DTNext, News7Tamil, Cineulagam, OnlyKollywood, Galatta, IndiaGlitz, CinemaExpress, ChennaiList + YouTube & IG...")
+    print("⚡ Collecting trending stories across all portals...")
 
     seen_urls = set(history.get("urls", []))
     past_titles = history.get("titles", [])
@@ -785,19 +826,17 @@ def discover_photo_verified_stories(history: dict) -> tuple[list[dict], dict[str
             for w in tokenize_title(item["title"]):
                 all_titles_tokens[w] += 1
 
-    # Step 2: Score & rank the unified pool before categorization
     for it in raw_pool:
         it["trend_score"] = score_item_velocity(it, all_titles_tokens, live_trends)
     raw_pool.sort(key=lambda x: x["trend_score"], reverse=True)
 
-    photo_check_pool = cluster_and_dedupe_candidates(raw_pool, max_keep=TARGET_TOTAL_CARDS * 4)
+    photo_check_pool = cluster_and_dedupe_candidates(raw_pool, max_keep=TARGET_TOTAL_CARDS * 5)
     if not photo_check_pool:
         return [], {}
 
     with ThreadPoolExecutor(max_workers=12) as img_exec:
         fetched_results = list(img_exec.map(fetch_exact_article_photo_and_body, photo_check_pool))
 
-    # Step 3: Verify photos & categorize each story based on its actual content
     verified_stories: list[dict] = []
     photo_map: dict[str, Image.Image] = {}
     used_hashes: set[str] = set()
@@ -805,7 +844,7 @@ def discover_photo_verified_stories(history: dict) -> tuple[list[dict], dict[str
     global_selected_titles: list[str] = []
 
     for item, (img, full_title, full_body) in zip(photo_check_pool, fetched_results):
-        if len(verified_stories) >= TARGET_TOTAL_CARDS + 4:  # Keep 4 extra buffer stories for Groq translation
+        if len(verified_stories) >= TARGET_TOTAL_CARDS + 8:
             break
         if img is None:
             continue
@@ -830,7 +869,7 @@ def discover_photo_verified_stories(history: dict) -> tuple[list[dict], dict[str
             "link": item["link"],
         })
 
-    print(f"✅ Collected & auto-categorized {len(verified_stories)} stories across {len(domain_counts)} portals.")
+    print(f"✅ Verified {len(verified_stories)} candidate stories across {len(domain_counts)} portals.")
     return verified_stories, photo_map
 
 
@@ -842,17 +881,17 @@ def build_rewrite_prompt(verified_stories: list[dict]) -> str:
 Process ALL {len(verified_stories)} stories below and return ONLY valid JSON: {{"drafts": [...]}}.
 
 CRITICAL RULES:
-1. Keep every story's exact `source_link`.
-2. AUTO-CATEGORIZE BY NEWS CONTENT: Set `category` based on what the story is actually about—choose strictly from:
-   - `"KOLLYWOOD_VIRAL"` (Tamil/South/Global cinema, actors, trailers, box office, music)
-   - `"TN_TRENDING"` (Tamil Nadu & Chennai news, politics, weather, civic events)
+1. Keep every story's exact `source_link`. Return ALL {len(verified_stories)} stories.
+2. AUTO-CATEGORIZE BY NEWS CONTENT: Choose `category` strictly from:
+   - `"KOLLYWOOD_VIRAL"` (Cinema, actors, trailers, box office, music)
+   - `"TN_TRENDING"` (Tamil Nadu & Chennai news, politics, wildlife, weather, civic events)
    - `"SPORTS_VIRAL"` (Cricket, IPL, CSK, Indian & global sports)
    - `"INSTAGRAM_TN_BUZZ"` (Viral social media/Instagram trends)
    - `"WORLD_VIRAL"` (Major global or national breaking news)
 3. MANDATORY ENGLISH TRANSLATION: Many `title` and `article_details` fields are in Tamil script. Translate the full story into crisp, natural English. NEVER leave Tamil script or broken half-translated fragments.
-4. `headline` (SHORT CARD HOOK): Write a complete, punchy, grammatical uppercase English headline (6-10 words) in Pubity style. Never end with `...` or include website names.
-5. `caption` (DETAILED POST DESCRIPTION): Write a rich 3 to 4 sentence English news summary explaining the full context from `article_details` (who, what, numbers/dates, why it's trending) + 1 engaging comment question + `"Follow @_.star._.boy.___ for daily Tamil & Kollywood viral updates"` + 5 relevant hashtags including #StarBoy.
-6. Exclude any TV serial news if present. Never invent facts.
+4. `headline` (SHORT COMPLETE CARD HOOK): Write a complete, punchy, grammatical uppercase English headline (6-11 words) in Pubity style. Never cut off mid-sentence, never end with `...`, and never include website names.
+5. `caption` (DETAILED POST DESCRIPTION): Write a rich 3 to 4 sentence English news summary explaining the full context from `article_details` (who, what, numbers/dates, why it matters) + 1 engaging comment question + `"Follow @_.star._.boy.___ for daily Tamil & Kollywood viral updates"` + 5 relevant hashtags including #StarBoy.
+6. Exclude TV serial news if any. Never invent facts.
 
 STORIES:
 {json.dumps(verified_stories, ensure_ascii=False)}
@@ -914,11 +953,10 @@ def sanitize_drafts(drafts: list, valid_links: dict[str, dict]) -> list:
 
 
 def translate_single_story_with_groq(story: dict) -> dict | None:
-    """Single-item rescue translator so Tamil stories never get dropped if a batch call fails."""
     if not GROQ_API_KEY:
         return None
     prompt = build_rewrite_prompt([story])
-    for model_id in PREFERRED_GROQ_MODELS[:2]:
+    for model_id in PREFERRED_GROQ_MODELS:
         try:
             resp = requests.post(
                 "https://api.groq.com/openai/v1/chat/completions",
@@ -927,20 +965,22 @@ def translate_single_story_with_groq(story: dict) -> dict | None:
                     "model": model_id,
                     "temperature": 0.35,
                     "max_tokens": 900,
-                    "response_format": {"type": "json_object"},
                     "messages": [
                         {"role": "system", "content": "Return ONLY valid JSON with key 'drafts'. Translate Tamil into fluent English."},
                         {"role": "user", "content": prompt},
                     ],
                 },
-                timeout=25,
+                timeout=30,
             )
             if resp.status_code == 200:
                 res = sanitize_drafts(parse_drafts_json(resp.json()["choices"][0]["message"]["content"]), {story["link"]: story})
                 if res:
                     return res[0]
-        except Exception:
-            pass
+            else:
+                print(f"⚠️ Groq single ({model_id}) HTTP {resp.status_code}: {resp.text[:120]}")
+        except Exception as e:
+            print(f"⚠️ Groq single ({model_id}) error: {str(e)[:90]}")
+        time.sleep(0.8)
     return None
 
 
@@ -958,8 +998,9 @@ def build_strict_english_fallback(verified_stories: list[dict]) -> list:
         clean_body = force_english_only(story.get("article_details", ""))
         if not is_clean_english_sentence(clean_title, min_words=5):
             continue
-        headline = " ".join(clean_title.upper().split()[:10])
-        detail_para = clean_body if len(clean_body) > 40 else clean_title
+
+        headline = make_complete_short_headline(clean_title, max_words=11)
+        detail_para = clean_body if len(clean_body) > 45 else clean_title
         caption = (
             f"{clean_title}. {detail_para}\n\n"
             f"What's your take on this? Drop your thoughts below!\n"
@@ -979,11 +1020,14 @@ def rewrite_stories_with_groq(verified_stories: list[dict]) -> list[dict]:
     if not verified_stories:
         return []
     if not GROQ_API_KEY:
+        print("⚠️ GROQ_API_KEY is empty! Using strict English fallback.")
         return build_strict_english_fallback(verified_stories)
 
     all_drafts: list[dict] = []
     batch_size = 5
     for i in range(0, len(verified_stories), batch_size):
+        if len(all_drafts) >= TARGET_TOTAL_CARDS:
+            break
         chunk = verified_stories[i : i + batch_size]
         chunk_links = {s["link"]: s for s in chunk}
         prompt = build_rewrite_prompt(chunk)
@@ -998,7 +1042,6 @@ def rewrite_stories_with_groq(verified_stories: list[dict]) -> list[dict]:
                         "model": model_id,
                         "temperature": 0.4,
                         "max_tokens": 2800,
-                        "response_format": {"type": "json_object"},
                         "messages": [
                             {
                                 "role": "system",
@@ -1013,16 +1056,17 @@ def rewrite_stories_with_groq(verified_stories: list[dict]) -> list[dict]:
                     drafts = sanitize_drafts(parse_drafts_json(resp.json()["choices"][0]["message"]["content"]), chunk_links)
                     if drafts:
                         all_drafts.extend(drafts)
-                        # Rescue any individual items missed in this chunk
                         done_links = {d["source_link"] for d in drafts}
                         missed = [s for s in chunk if s["link"] not in done_links]
                         if missed:
                             all_drafts.extend(build_strict_english_fallback(missed))
                         chunk_done = True
                         break
+                else:
+                    print(f"⚠️ Groq batch ({model_id}) HTTP {resp.status_code}: {resp.text[:140]}")
             except Exception as e:
-                print(f"⚠️ Groq ({model_id}) retry: {str(e)[:80]}")
-                time.sleep(1.0)
+                print(f"⚠️ Groq batch ({model_id}) exception: {str(e)[:100]}")
+            time.sleep(1.0)
 
         if not chunk_done:
             all_drafts.extend(build_strict_english_fallback(chunk))
@@ -1208,7 +1252,7 @@ def main():
         json.dump(batch_records, f, indent=2, ensure_ascii=False)
 
     save_history(history)
-    print(f"🚀 Sent {sent_count}/{TARGET_TOTAL_CARDS} auto-categorized English viral cards in {round(time.time() - t0, 1)}s!")
+    print(f"🚀 Sent {sent_count}/{TARGET_TOTAL_CARDS} complete English viral cards in {round(time.time() - t0, 1)}s!")
 
 
 if __name__ == "__main__":
