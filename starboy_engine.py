@@ -18,7 +18,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageStat, ImageFilte
 from tavily import TavilyClient
 
 # ==============================================================================
-# CONFIGURATION & SECRETS (v19: FULL TRANSLATION + NO SERIALS + ALL PORTALS)
+# CONFIGURATION & SECRETS (v20: COLLECT-FIRST -> AUTO-CATEGORIZE -> 10 CARDS/RUN)
 # ==============================================================================
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "").strip()
@@ -30,8 +30,8 @@ PENDING_FILE = "pending_batch.json"
 OUTPUT_DIR = "output_cards"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-TARGET_TOTAL_CARDS = 15
-MAX_CARDS_PER_DOMAIN = 2  # Prevents Cineulagam or any single site from dominating
+TARGET_TOTAL_CARDS = 10
+MAX_CARDS_PER_DOMAIN = 3
 MAX_ARTICLE_AGE_HOURS = 36
 CARD_WIDTH = 1080
 CARD_HEIGHT = 1350  # 4:5 Full-Screen Instagram Portrait (Pubity style)
@@ -44,87 +44,69 @@ PREFERRED_GROQ_MODELS = [
 
 GOOGLE_TRENDS_INDIA_RSS = "https://trends.google.com/trending/rss?geo=IN"
 
-# 1. Direct Live Scraping of All Requested Tamil, Cinema & World Portals
+# 1. Unified Portal Sources (No hardcoded category — categorized dynamically from content)
 DIRECT_PORTAL_PAGES = [
     {
-        "category": "KOLLYWOOD_VIRAL",
         "url": "https://www.dailythanthi.com/cinema/cinemanews",
         "domain": "dailythanthi.com",
         "skip_paths": ("/cinemanews", "/tag/", "/category/", "/videos", "/photos"),
         "boost": 130.0,
     },
     {
-        "category": "KOLLYWOOD_VIRAL",
         "url": "https://cineulagam.com/popular",
         "domain": "cineulagam.com",
         "skip_paths": ("/popular", "/tag/", "/category/", "/author/", "/page/", "/videos", "/photos"),
         "boost": 125.0,
     },
     {
-        "category": "KOLLYWOOD_VIRAL",
         "url": "https://www.onlykollywood.com/",
         "domain": "onlykollywood.com",
         "skip_paths": ("/category/", "/tag/", "/author/", "/page/", "/movie-reviews/"),
         "boost": 125.0,
     },
     {
-        "category": "KOLLYWOOD_VIRAL",
-        "url": "https://www.behindwoods.com/tamil-movies-cinema-news-16/",
-        "domain": "behindwoods.com",
-        "skip_paths": ("/tag/", "/category/", "/author/", "/page/", "/tamil-movies-cinema-news-16"),
-        "boost": 120.0,
-    },
-    {
-        "category": "KOLLYWOOD_VIRAL",
         "url": "https://www.galatta.com/tamil/news/",
         "domain": "galatta.com",
         "skip_paths": ("/tamil/news", "/tag/", "/category/", "/videos", "/photos"),
         "boost": 120.0,
     },
     {
-        "category": "KOLLYWOOD_VIRAL",
         "url": "https://www.indiaglitz.com/tamil",
         "domain": "indiaglitz.com",
         "skip_paths": ("/tamil", "/tag/", "/category/", "/videos", "/photos", "/reviews"),
         "boost": 115.0,
     },
     {
-        "category": "KOLLYWOOD_VIRAL",
         "url": "https://www.cinemaexpress.com/tamil",
         "domain": "cinemaexpress.com",
         "skip_paths": ("/tamil", "/tag/", "/author/", "/collection/"),
         "boost": 115.0,
     },
     {
-        "category": "KOLLYWOOD_VIRAL",
         "url": "https://www.dtnext.in/cinema",
         "domain": "dtnext.in",
         "skip_paths": ("/cinema", "/chennai", "/tamilnadu", "/tag/", "/author/"),
         "boost": 115.0,
     },
     {
-        "category": "TN_TRENDING",
         "url": "https://www.dtnext.in/news/tamilnadu",
         "domain": "dtnext.in",
         "skip_paths": ("/cinema", "/chennai", "/tamilnadu", "/tag/", "/author/"),
         "boost": 125.0,
     },
     {
-        "category": "TN_TRENDING",
         "url": "https://www.dtnext.in/chennai",
         "domain": "dtnext.in",
         "skip_paths": ("/cinema", "/chennai", "/tamilnadu", "/tag/", "/author/"),
         "boost": 120.0,
     },
     {
-        "category": "TN_TRENDING",
         "url": "https://news7tamil.live/",
         "domain": "news7tamil.live",
         "skip_paths": ("/category/", "/tag/", "/author/", "/page/", "/live-tv"),
         "boost": 125.0,
     },
     {
-        "category": "TN_TRENDING",
         "url": "https://chennailist.com/",
         "domain": "chennailist.com",
         "skip_paths": ("/category/", "/tag/", "/author/", "/page/"),
@@ -132,89 +114,71 @@ DIRECT_PORTAL_PAGES = [
     },
 ]
 
-# 2. Tavily Domain Search Across All Requested Portals + World Viral + Instagram/Reddit
+# 2. Unified Tavily Discovery Jobs (Behindwoods completely excluded)
 TAVILY_SEARCH_JOBS = [
     {
-        "category": "KOLLYWOOD_VIRAL",
         "query": "Tamil cinema Kollywood trending viral movie update teaser trailer box office",
-        "domains": ["dailythanthi.com", "onlykollywood.com", "behindwoods.com", "galatta.com", "indiaglitz.com", "cinemaexpress.com"],
+        "domains": ["dailythanthi.com", "onlykollywood.com", "galatta.com", "indiaglitz.com", "cinemaexpress.com", "cineulagam.com"],
         "topic": "general",
-        "max_results": 10,
+        "max_results": 12,
     },
     {
-        "category": "TN_TRENDING",
         "query": "Tamil Nadu Chennai trending viral news today",
         "domains": ["dtnext.in", "news7tamil.live", "dailythanthi.com", "chennailist.com"],
         "topic": "general",
         "max_results": 10,
     },
     {
-        "category": "INSTAGRAM_TN_BUZZ",
         "query": "site:instagram.com Tamil cinema Kollywood Chennai viral post reel",
         "domains": ["instagram.com"],
         "topic": "general",
         "max_results": 8,
     },
     {
-        "category": "WORLD_VIRAL",
-        "query": "trending viral world news cinema tech sports breaking today",
+        "query": "trending viral world news cinema cricket sports breaking today",
         "domains": ["dtnext.in", "news7tamil.live", "indianexpress.com", "indiatoday.in"],
         "topic": "news",
         "max_results": 6,
     },
     {
-        "category": "KOLLYWOOD_VIRAL",
-        "query": "r/kollywood viral Tamil movie update trailer box office",
+        "query": "r/kollywood OR r/Chennai viral trending Tamil update",
         "domains": ["reddit.com"],
         "topic": "general",
         "max_results": 6,
     },
 ]
 
-# 3. High-Volume Tamil Cinema & Music YouTube Channels
+# 3. High-Volume Tamil Cinema & Music YouTube Feeds
 TAMIL_YOUTUBE_FEEDS = [
-    ("KOLLYWOOD_VIRAL", "https://www.youtube.com/feeds/videos.xml?channel_id=UCn4rEMqKtwBQ6-oEwbd4PcA"),  # Sony Music South
-    ("KOLLYWOOD_VIRAL", "https://www.youtube.com/feeds/videos.xml?channel_id=UC4zWG9LccdWGUlF77LZ8toA"),  # Think Music India
-    ("KOLLYWOOD_VIRAL", "https://www.youtube.com/feeds/videos.xml?channel_id=UCBnxEdpoZhmSCGU1Qz_2cQA"),  # Sun TV
+    "https://www.youtube.com/feeds/videos.xml?channel_id=UCn4rEMqKtwBQ6-oEwbd4PcA",  # Sony Music South
+    "https://www.youtube.com/feeds/videos.xml?channel_id=UC4zWG9LccdWGUlF77LZ8toA",  # Think Music India
+    "https://www.youtube.com/feeds/videos.xml?channel_id=UCBnxEdpoZhmSCGU1Qz_2cQA",  # Sun TV
 ]
 
-# 4. Category Budgets (Total = 15 Cards Per Run, Mostly Cinema & Tamil Nadu)
-CATEGORY_CONFIG = {
-    "KOLLYWOOD_VIRAL": {
-        "max_cards": 7,
-        "rss": [
-            "https://www.cinemaexpress.com/feed",
-            "https://www.onlykollywood.com/feed/",
-            "https://indianexpress.com/section/entertainment/tamil/feed/",
-        ],
-        "hashtags": "#Kollywood #TamilCinema #Chennai #TrendingTamil #StarBoy",
-    },
-    "TN_TRENDING": {
-        "max_cards": 5,
-        "rss": [
-            "https://chennailist.com/feed/",
-            "https://indianexpress.com/section/cities/chennai/feed/",
-            "https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss",
-        ],
-        "hashtags": "#TamilNadu #Chennai #TNNews #ChennaiUpdates #StarBoy",
-    },
-    "INSTAGRAM_TN_BUZZ": {
-        "max_cards": 2,
-        "rss": [],
-        "hashtags": "#TamilReels #ChennaiTrending #KollywoodBuzz #TamilMemes #StarBoy",
-    },
-    "WORLD_VIRAL": {
-        "max_cards": 1,
-        "rss": [
-            "https://indianexpress.com/section/world/feed/",
-        ],
-        "hashtags": "#WorldNews #TrendingNow #BreakingNews #GlobalUpdates #StarBoy",
-    },
+# 4. Unified RSS Feeds
+UNIFIED_RSS_FEEDS = [
+    "https://www.cinemaexpress.com/feed",
+    "https://www.onlykollywood.com/feed/",
+    "https://chennailist.com/feed/",
+    "https://indianexpress.com/section/entertainment/tamil/feed/",
+    "https://indianexpress.com/section/cities/chennai/feed/",
+    "https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss",
+    "https://indianexpress.com/section/world/feed/",
+]
+
+# Dynamic Category Hashtag Map (assigned AFTER content analysis)
+CATEGORY_HASHTAGS = {
+    "KOLLYWOOD_VIRAL": "#Kollywood #TamilCinema #Chennai #TrendingTamil #StarBoy",
+    "TN_TRENDING": "#TamilNadu #Chennai #TNNews #ChennaiUpdates #StarBoy",
+    "SPORTS_VIRAL": "#Cricket #CSK #TeamIndia #SportsNews #StarBoy",
+    "INSTAGRAM_TN_BUZZ": "#TamilReels #ChennaiTrending #KollywoodBuzz #TamilMemes #StarBoy",
+    "WORLD_VIRAL": "#WorldNews #TrendingNow #BreakingNews #GlobalUpdates #StarBoy",
 }
 
-# Strictly Block All Tamil TV Serials, Reality Show Promos, Telugu Spam & Routine Bureaucracy
+BLOCKED_DOMAINS = ("behindwoods.com",)
+
 SERIAL_AND_JUNK_PATTERNS = [
-    # Tamil TV Serials & Daily Soaps (English & Tamil keywords)
+    # Tamil TV Serials & Reality Promos
     "serial", "mega serial", "tv show", "episode", "promo", "suntv serial",
     "vijay tv", "zee tamil", "colors tamil", "kalaignar tv",
     "ethirneechal", "siragadikka aasai", "kayal", "pandian stores",
@@ -238,26 +202,38 @@ OLD_YEAR_REGEX = re.compile(r"\b(201[0-9]|202[0-5])\b")
 TAMIL_CHAR_REGEX = re.compile(r"[\u0B80-\u0BFF]")
 
 TRUSTED_PORTAL_DOMAINS = (
-    "dailythanthi.com", "cineulagam.com", "onlykollywood.com", "behindwoods.com",
+    "dailythanthi.com", "cineulagam.com", "onlykollywood.com",
     "galatta.com", "indiaglitz.com", "cinemaexpress.com", "dtnext.in",
     "news7tamil.live", "chennailist.com",
 )
 
-TAMIL_VIRAL_KEYWORDS = {
-    "rajinikanth", "thalaivar", "kamal", "kamalhaasan", "vijay", "thalapathy",
-    "tvk", "jana nayagan", "ajith", "ak", "good bad ugly", "suriya", "karuppu",
-    "dhanush", "kubera", "idli kadai", "sivakarthikeyan", "sk", "parasakthi",
-    "simbu", "str", "karthi", "vikram", "vijay sethupathi", "pradeep ranganathan",
-    "dragon", "anirudh", "yuvan", "ar rahman", "gv prakash", "sai abhyankkar",
-    "lokesh", "nelson", "atlee", "vetrimaaran", "mari selvaraj", "pa ranjith",
-    "nayanthara", "trisha", "samantha", "sai pallavi", "keerthy suresh",
-    "teaser", "trailer", "first look", "glimpse", "audio launch",
-    "cameo", "box office", "release date", "censored", "update", "record",
-    "stalin", "dmk", "udhayanidhi", "edappadi", "admk", "aiadmk",
-    "seeman", "ntk", "annamalai", "chennai", "tamil nadu", "coimbatore",
-    "madurai", "trichy", "salem", "csk", "dhoni", "ruturaj", "sanju samson",
-    "chepauk", "rain", "holiday", "school", "college", "metro",
+CINEMA_KEYWORDS = {
+    "movie", "film", "cinema", "kollywood", "teaser", "trailer", "first look",
+    "glimpse", "audio launch", "box office", "crore", "director", "actor",
+    "actress", "ott", "netflix", "prime video", "hotstar", "song", "album",
+    "rajinikanth", "thalaivar", "kamal", "vijay", "thalapathy", "ajith", "ak",
+    "suriya", "dhanush", "sivakarthikeyan", "simbu", "str", "karthi", "vikram",
+    "vijay sethupathi", "pradeep ranganathan", "anirudh", "ar rahman", "yuvan",
+    "lokesh", "nelson", "atlee", "vetrimaaran", "nayanthara", "trisha", "samantha",
+    "படம்", "சினிமா", "டீசர்", "ட்ரெய்லர்", "பாக்ஸ் ஆபிஸ்", "வசூல்", "இயக்குனர்", "நடிகர்",
 }
+
+SPORTS_KEYWORDS = {
+    "cricket", "ipl", "csk", "dhoni", "ruturaj", "sanju samson", "chepauk",
+    "kohli", "rohit", "odi", "t20", "test", "world cup", "auction", "wicket",
+    "century", "match", "stadium", "football", "chess", "gukesh", "olympics",
+    "கிரிக்கெட்", "ஐபிஎல்", "தோனி", "போட்டி",
+}
+
+TN_KEYWORDS = {
+    "tamil nadu", "tamilnadu", "chennai", "coimbatore", "madurai", "trichy",
+    "salem", "tirunelveli", "vellore", "stalin", "dmk", "udhayanidhi",
+    "edappadi", "admk", "aiadmk", "tvk", "seeman", "ntk", "annamalai",
+    "cm vijay", "assembly", "metro", "rain", "weather", "school", "college",
+    "தமிழ்நாடு", "சென்னை", "கோவை", "மதுரை", "ஸ்டாலின்", "திமுக", "அதிமுக", "தவெக",
+}
+
+TAMIL_VIRAL_KEYWORDS = CINEMA_KEYWORDS | SPORTS_KEYWORDS | TN_KEYWORDS
 
 ENTITY_CAP_KEYS = [
     "rajinikanth", "vijay", "ajith", "kamal", "suriya", "dhanush", "sivakarthikeyan",
@@ -292,8 +268,28 @@ STOP_WORDS = {
 
 
 # ==============================================================================
-# TEXT CLEANING & HISTORY DEDUPLICATION
+# CONTENT-BASED AUTO-CATEGORIZER & TEXT CLEANING
 # ==============================================================================
+def classify_story_by_content(title: str, body: str, link: str) -> str:
+    """Collects first, then classifies dynamically based on actual story content."""
+    lower_link = link.lower()
+    if "instagram.com" in lower_link:
+        return "INSTAGRAM_TN_BUZZ"
+
+    combined = f"{title} {body}".lower()
+    cinema_hits = sum(1 for kw in CINEMA_KEYWORDS if kw in combined)
+    sports_hits = sum(1 for kw in SPORTS_KEYWORDS if kw in combined)
+    tn_hits = sum(1 for kw in TN_KEYWORDS if kw in combined)
+
+    if sports_hits >= 2 and sports_hits > cinema_hits:
+        return "SPORTS_VIRAL"
+    if cinema_hits >= 1 and cinema_hits >= tn_hits:
+        return "KOLLYWOOD_VIRAL"
+    if tn_hits >= 1 or any(d in lower_link for d in ("chennailist.com", "dtnext.in", "news7tamil.live", "dailythanthi.com")):
+        return "TN_TRENDING"
+    return "WORLD_VIRAL"
+
+
 def clean_ellipsis_and_noise(text: str) -> str:
     t = html.unescape(text or "").strip()
     t = re.sub(r"(\s*[\.…]{2,}\s*)+$", "", t)
@@ -309,7 +305,6 @@ def contains_tamil_script(text: str) -> bool:
 def is_clean_english_sentence(text: str, min_words: int = 4) -> bool:
     if not text or contains_tamil_script(text):
         return False
-    # Reject broken leftover fragments like 'PS2 : " , SIR- ASST "'
     if re.search(r'["\']\s*,', text) or text.count('"') % 2 != 0:
         return False
     alpha_words = re.findall(r"\b[A-Za-z]{2,}\b", text)
@@ -332,8 +327,7 @@ def normalize_url(url: str) -> str:
 
 
 def get_domain_key(url: str) -> str:
-    netloc = urlparse(url).netloc.lower().replace("www.", "").replace("tamil.", "")
-    return netloc
+    return urlparse(url).netloc.lower().replace("www.", "").replace("tamil.", "")
 
 
 def load_history() -> dict:
@@ -410,19 +404,20 @@ def is_same_event(title_a: str, title_b: str) -> bool:
     return (inter / union) >= 0.35 or inter >= 3
 
 
-def is_valid_non_serial_story(title: str, summary: str, link: str, category: str) -> bool:
+def is_valid_story(title: str, summary: str, link: str) -> bool:
+    lower_link = link.lower()
+    if any(b in lower_link for b in BLOCKED_DOMAINS):
+        return False
     combined = f"{title} {summary} {link}".lower()
     if any(bad in combined for bad in SERIAL_AND_JUNK_PATTERNS):
         return False
-    if category == "WORLD_VIRAL":
-        return True
-    if any(dom in link.lower() for dom in TRUSTED_PORTAL_DOMAINS):
+    if any(dom in lower_link for dom in TRUSTED_PORTAL_DOMAINS):
         return True
     return any(kw in combined for kw in TAMIL_VIRAL_KEYWORDS)
 
 
 # ==============================================================================
-# STAGE 1: DIRECT PORTAL SCRAPERS + TAVILY + YOUTUBE VELOCITY + RSS
+# STAGE 1: UNIFIED COLLECTION FROM ALL PORTALS (NO BEHINDWOODS)
 # ==============================================================================
 def fetch_live_google_trends_tokens() -> set[str]:
     trend_tokens: set[str] = set()
@@ -441,7 +436,6 @@ def _fetch_direct_portal_page(cfg: dict) -> list[dict]:
     results = []
     page_url = cfg["url"]
     domain = cfg["domain"]
-    cat = cfg["category"]
     try:
         resp = requests.get(page_url, headers=HEADERS, timeout=9)
         if resp.status_code != 200:
@@ -469,7 +463,7 @@ def _fetch_direct_portal_page(cfg: dict) -> list[dict]:
             title_text = clean_ellipsis_and_noise(title_text)
             if len(title_text) < 20 or OLD_YEAR_REGEX.search(title_text):
                 continue
-            if not is_valid_non_serial_story(title_text, "", full_href, cat):
+            if not is_valid_story(title_text, "", full_href):
                 continue
 
             seen_local.add(clean_href)
@@ -483,7 +477,7 @@ def _fetch_direct_portal_page(cfg: dict) -> list[dict]:
             })
             if len(results) >= 10:
                 break
-        print(f"🔥 Direct Portal ({domain}): found {len(results)} trending stories")
+        print(f"🔥 Direct Portal ({domain}): collected {len(results)} stories")
     except Exception as e:
         print(f"⚠️ Direct Portal ({domain}) failed: {str(e)[:90]}")
     return results
@@ -493,7 +487,6 @@ def _fetch_tavily_job(job: dict) -> list[dict]:
     if not TAVILY_API_KEY:
         return []
     results = []
-    cat = job["category"]
     try:
         client = TavilyClient(api_key=TAVILY_API_KEY)
         resp = client.search(
@@ -507,7 +500,7 @@ def _fetch_tavily_job(job: dict) -> list[dict]:
         )
         raw_results = resp.get("results", [])
         top_images = resp.get("images", []) or []
-        print(f"🔎 Tavily ({job['domains'][0]}): found {len(raw_results)} stories")
+        print(f"🔎 Tavily ({job['domains'][0]}): collected {len(raw_results)} stories")
 
         for idx, r in enumerate(raw_results):
             link = r.get("url", "").strip()
@@ -515,7 +508,7 @@ def _fetch_tavily_job(job: dict) -> list[dict]:
             summary = clean_ellipsis_and_noise(re.sub(r"\s+", " ", r.get("content", "")))[:450]
             if not link or not title or OLD_YEAR_REGEX.search(title):
                 continue
-            if not is_valid_non_serial_story(title, summary, link, cat):
+            if not is_valid_story(title, summary, link):
                 continue
 
             page_images = r.get("images") or []
@@ -550,7 +543,7 @@ def _fetch_youtube_viral_feed(url: str) -> list[dict]:
             title = clean_ellipsis_and_noise(getattr(entry, "title", ""))
             if not link or not title or "#shorts" in title.lower():
                 continue
-            if not is_valid_non_serial_story(title, "", link, "KOLLYWOOD_VIRAL"):
+            if not is_valid_story(title, "", link):
                 continue
 
             views = 0
@@ -573,7 +566,7 @@ def _fetch_youtube_viral_feed(url: str) -> list[dict]:
     return results
 
 
-def _fetch_single_rss(url: str, cat: str) -> list[dict]:
+def _fetch_single_rss(url: str) -> list[dict]:
     results = []
     try:
         resp = requests.get(url, headers=HEADERS, timeout=7)
@@ -588,7 +581,7 @@ def _fetch_single_rss(url: str, cat: str) -> list[dict]:
             clean_summary = clean_ellipsis_and_noise(raw_summary)[:450]
             if not link or not title or OLD_YEAR_REGEX.search(title):
                 continue
-            if not is_valid_non_serial_story(title, clean_summary, link, cat):
+            if not is_valid_story(title, clean_summary, link):
                 continue
 
             results.append({
@@ -605,7 +598,7 @@ def _fetch_single_rss(url: str, cat: str) -> list[dict]:
 
 
 # ==============================================================================
-# STAGE 2 & 3: VIRAL VELOCITY SCORING & CLUSTERING
+# STAGE 2 & 3: VIRAL VELOCITY RANKING & DEDUPLICATION
 # ==============================================================================
 def score_item_velocity(item: dict, cross_source_tokens: Counter, live_trends: set[str]) -> float:
     title_lower = item["title"].lower()
@@ -640,7 +633,7 @@ def cluster_and_dedupe_candidates(ranked_items: list[dict], max_keep: int) -> li
 
 
 # ==============================================================================
-# STAGE 4: PHOTO + FULL ARTICLE BODY EXTRACTION
+# STAGE 4: PHOTO + FULL ARTICLE BODY EXTRACTION + CONTENT CATEGORIZATION
 # ==============================================================================
 def is_valid_image_url(url: str) -> bool:
     if not url or not url.startswith("http"):
@@ -686,7 +679,6 @@ def download_verified_article_image(img_url: str, min_w: int = 340, min_h: int =
 
 
 def extract_article_details_from_html(html_text: str, fallback_title: str, fallback_summary: str) -> tuple[str, str]:
-    """Extracts the complete og:title and first 3-4 article paragraphs so Groq has full story context."""
     full_title = fallback_title
     og_t = re.search(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']', html_text, re.IGNORECASE)
     if not og_t:
@@ -696,7 +688,6 @@ def extract_article_details_from_html(html_text: str, fallback_title: str, fallb
         if len(cand) >= len(full_title) and not OLD_YEAR_REGEX.search(cand):
             full_title = cand[:220]
 
-    # Extract article body paragraphs for rich Instagram description
     paragraphs = re.findall(r"<p[^>]*>([\s\S]*?)</p>", html_text, re.IGNORECASE)
     clean_paras = []
     for p in paragraphs:
@@ -736,8 +727,7 @@ def fetch_exact_article_photo_and_body(item: dict) -> tuple[Image.Image | None, 
 
         full_title, full_body = extract_article_details_from_html(html_text, full_title, full_body)
 
-        # Re-check serial filter against full scraped body
-        if not is_valid_non_serial_story(full_title, full_body, final_url, item.get("category", "KOLLYWOOD_VIRAL")):
+        if not is_valid_story(full_title, full_body, final_url):
             return None, full_title, full_body
 
         rss_img = item.get("rss_img", "").strip()
@@ -763,28 +753,27 @@ def fetch_exact_article_photo_and_body(item: dict) -> tuple[Image.Image | None, 
 
 def discover_photo_verified_stories(history: dict) -> tuple[list[dict], dict[str, Image.Image]]:
     live_trends = fetch_live_google_trends_tokens()
-    print("⚡ Scanning DailyThanthi, DTNext, News7Tamil, Cineulagam, OnlyKollywood, Behindwoods, Galatta, IndiaGlitz, CinemaExpress, ChennaiList + YouTube & IG...")
+    print("⚡ Step 1: Collecting all trending news across DailyThanthi, DTNext, News7Tamil, Cineulagam, OnlyKollywood, Galatta, IndiaGlitz, CinemaExpress, ChennaiList + YouTube & IG...")
 
     seen_urls = set(history.get("urls", []))
     past_titles = history.get("titles", [])
 
-    tasks = []
+    futures = []
     with ThreadPoolExecutor(max_workers=20) as executor:
         for p_cfg in DIRECT_PORTAL_PAGES:
-            tasks.append((p_cfg["category"], executor.submit(_fetch_direct_portal_page, p_cfg)))
+            futures.append(executor.submit(_fetch_direct_portal_page, p_cfg))
         for job in TAVILY_SEARCH_JOBS:
-            tasks.append((job["category"], executor.submit(_fetch_tavily_job, job)))
-        for cat_key, yt_url in TAMIL_YOUTUBE_FEEDS:
-            tasks.append((cat_key, executor.submit(_fetch_youtube_viral_feed, yt_url)))
-        for cat_key, cfg in CATEGORY_CONFIG.items():
-            for rss_url in cfg["rss"]:
-                tasks.append((cat_key, executor.submit(_fetch_single_rss, rss_url, cat_key)))
+            futures.append(executor.submit(_fetch_tavily_job, job))
+        for yt_url in TAMIL_YOUTUBE_FEEDS:
+            futures.append(executor.submit(_fetch_youtube_viral_feed, yt_url))
+        for rss_url in UNIFIED_RSS_FEEDS:
+            futures.append(executor.submit(_fetch_single_rss, rss_url))
 
-    grouped_raw: dict[str, list] = {k: [] for k in CATEGORY_CONFIG}
+    raw_pool: list[dict] = []
     seen_batch_urls = set(seen_urls)
     all_titles_tokens: Counter = Counter()
 
-    for cat_key, future in tasks:
+    for future in futures:
         for item in future.result():
             norm_link = normalize_url(item["link"])
             if norm_link in seen_batch_urls:
@@ -792,36 +781,34 @@ def discover_photo_verified_stories(history: dict) -> tuple[list[dict], dict[str
             if any(is_same_event(item["title"], old_t) for old_t in past_titles):
                 continue
             seen_batch_urls.add(norm_link)
-            item["category"] = cat_key
-            grouped_raw[cat_key].append(item)
+            raw_pool.append(item)
             for w in tokenize_title(item["title"]):
                 all_titles_tokens[w] += 1
 
-    photo_check_pool: list[dict] = []
-    for cat_key, raw_items in grouped_raw.items():
-        for it in raw_items:
-            it["trend_score"] = score_item_velocity(it, all_titles_tokens, live_trends)
-        raw_items.sort(key=lambda x: x["trend_score"], reverse=True)
-        photo_check_pool.extend(cluster_and_dedupe_candidates(raw_items, max_keep=CATEGORY_CONFIG[cat_key]["max_cards"] * 5))
+    # Step 2: Score & rank the unified pool before categorization
+    for it in raw_pool:
+        it["trend_score"] = score_item_velocity(it, all_titles_tokens, live_trends)
+    raw_pool.sort(key=lambda x: x["trend_score"], reverse=True)
 
+    photo_check_pool = cluster_and_dedupe_candidates(raw_pool, max_keep=TARGET_TOTAL_CARDS * 4)
     if not photo_check_pool:
         return [], {}
 
     with ThreadPoolExecutor(max_workers=12) as img_exec:
         fetched_results = list(img_exec.map(fetch_exact_article_photo_and_body, photo_check_pool))
 
+    # Step 3: Verify photos & categorize each story based on its actual content
     verified_stories: list[dict] = []
     photo_map: dict[str, Image.Image] = {}
     used_hashes: set[str] = set()
-    cat_counts: Counter = Counter()
     domain_counts: Counter = Counter()
     global_selected_titles: list[str] = []
-    overflow_pool: list[tuple[dict, Image.Image, str, str]] = []
 
     for item, (img, full_title, full_body) in zip(photo_check_pool, fetched_results):
+        if len(verified_stories) >= TARGET_TOTAL_CARDS + 4:  # Keep 4 extra buffer stories for Groq translation
+            break
         if img is None:
             continue
-        cat_key = item["category"]
         dom_key = get_domain_key(item["link"])
         if domain_counts[dom_key] >= MAX_CARDS_PER_DOMAIN:
             continue
@@ -831,73 +818,52 @@ def discover_photo_verified_stories(history: dict) -> tuple[list[dict], dict[str
         if img_hash in used_hashes:
             continue
 
-        if cat_counts[cat_key] >= CATEGORY_CONFIG[cat_key]["max_cards"]:
-            overflow_pool.append((item, img, full_title, full_body))
-            continue
-
-        used_hashes.add(img_hash)
-        cat_counts[cat_key] += 1
-        domain_counts[dom_key] += 1
-        global_selected_titles.append(full_title)
-        photo_map[item["link"]] = img
-        verified_stories.append({
-            "category": cat_key,
-            "title": full_title,
-            "article_details": full_body,
-            "link": item["link"],
-        })
-
-    for item, img, full_title, full_body in overflow_pool:
-        if len(verified_stories) >= TARGET_TOTAL_CARDS:
-            break
-        dom_key = get_domain_key(item["link"])
-        if domain_counts[dom_key] >= MAX_CARDS_PER_DOMAIN:
-            continue
-        if any(is_same_event(full_title, prev_t) for prev_t in global_selected_titles):
-            continue
-        img_hash = compute_image_ahash(img)
-        if img_hash in used_hashes:
-            continue
-
+        detected_category = classify_story_by_content(full_title, full_body, item["link"])
         used_hashes.add(img_hash)
         domain_counts[dom_key] += 1
         global_selected_titles.append(full_title)
         photo_map[item["link"]] = img
         verified_stories.append({
-            "category": item["category"],
+            "category": detected_category,
             "title": full_title,
             "article_details": full_body,
             "link": item["link"],
         })
 
-    print(f"✅ {len(verified_stories)} balanced, non-serial viral stories verified across {len(domain_counts)} portals.")
+    print(f"✅ Collected & auto-categorized {len(verified_stories)} stories across {len(domain_counts)} portals.")
     return verified_stories, photo_map
 
 
 # ==============================================================================
-# STAGE 5: PUBITY-STYLE SHORT HEADLINE + DETAILED ENGLISH CAPTION (GROQ)
+# STAGE 5: GROQ ENGLISH TRANSLATION + CONTEXTUAL CATEGORIZATION + PUBITY HOOKS
 # ==============================================================================
 def build_rewrite_prompt(verified_stories: list[dict]) -> str:
     return f"""You are Head Editor for @_.star._.boy.___ (a viral Tamil Nadu & Kollywood Instagram page styled like Pubity).
 Process ALL {len(verified_stories)} stories below and return ONLY valid JSON: {{"drafts": [...]}}.
 
 CRITICAL RULES:
-1. Keep every story's exact `source_link` and `category`.
-2. MANDATORY ENGLISH TRANSLATION: Many `title` and `article_details` fields are in Tamil script. You MUST translate the full meaning into natural, fluent English. NEVER leave Tamil script or broken half-translated fragments.
-3. `headline` (SHORT CARD HOOK): Write a complete, punchy, grammatical uppercase English headline (6-10 words) in Pubity style (e.g., `'MR. BHAARATH' CROSSES ₹5 CRORE AT BOX OFFICE IN 5 DAYS`). Never end with `...` or include website names.
-4. `caption` (DETAILED POST DESCRIPTION): Write a rich, informative 3 to 4 sentence English news summary explaining the full context from `article_details` (who, what, numbers/dates, why it's trending) + 1 engaging comment question + `"Follow @_.star._.boy.___ for daily Tamil & Kollywood viral updates"` + 5 relevant hashtags including #StarBoy.
-5. Exclude any TV serial news if present. Never invent facts.
+1. Keep every story's exact `source_link`.
+2. AUTO-CATEGORIZE BY NEWS CONTENT: Set `category` based on what the story is actually about—choose strictly from:
+   - `"KOLLYWOOD_VIRAL"` (Tamil/South/Global cinema, actors, trailers, box office, music)
+   - `"TN_TRENDING"` (Tamil Nadu & Chennai news, politics, weather, civic events)
+   - `"SPORTS_VIRAL"` (Cricket, IPL, CSK, Indian & global sports)
+   - `"INSTAGRAM_TN_BUZZ"` (Viral social media/Instagram trends)
+   - `"WORLD_VIRAL"` (Major global or national breaking news)
+3. MANDATORY ENGLISH TRANSLATION: Many `title` and `article_details` fields are in Tamil script. Translate the full story into crisp, natural English. NEVER leave Tamil script or broken half-translated fragments.
+4. `headline` (SHORT CARD HOOK): Write a complete, punchy, grammatical uppercase English headline (6-10 words) in Pubity style. Never end with `...` or include website names.
+5. `caption` (DETAILED POST DESCRIPTION): Write a rich 3 to 4 sentence English news summary explaining the full context from `article_details` (who, what, numbers/dates, why it's trending) + 1 engaging comment question + `"Follow @_.star._.boy.___ for daily Tamil & Kollywood viral updates"` + 5 relevant hashtags including #StarBoy.
+6. Exclude any TV serial news if present. Never invent facts.
 
 STORIES:
 {json.dumps(verified_stories, ensure_ascii=False)}
 
 JSON FORMAT:
-{{"drafts": [{{"category": "KOLLYWOOD_VIRAL", "source_link": "https://...", "headline": "COMPLETE SHORT UPPERCASE HEADLINE", "caption": "Detailed 3-4 sentence English news description + question + CTA + #hashtags"}}]}}"""
+{{"drafts": [{{"category": "TN_TRENDING", "source_link": "https://...", "headline": "COMPLETE SHORT UPPERCASE HEADLINE", "caption": "Detailed 3-4 sentence English news description + question + CTA + #hashtags"}}]}}"""
 
 
 def clean_publisher_suffix(title: str) -> str:
     cleaned = re.sub(
-        r"\s*[\|\-–—]\s*(Daily Thanthi|DT Next|News7 Tamil|The Hindu|Cinema Express|Behindwoods|IndiaGlitz|Galatta|ChennaiList|Cineulagam|Only Kollywood|Sony Music South|Think Music India|Sun TV|Polimer News|Thanthi TV|Times of India|Indian Express|Reddit|Instagram).*$",
+        r"\s*[\|\-–—]\s*(Daily Thanthi|DT Next|News7 Tamil|The Hindu|Cinema Express|IndiaGlitz|Galatta|ChennaiList|Cineulagam|Only Kollywood|Sony Music South|Think Music India|Sun TV|Polimer News|Thanthi TV|Times of India|Indian Express|Reddit|Instagram).*$",
         "",
         title,
         flags=re.IGNORECASE,
@@ -918,6 +884,7 @@ def parse_drafts_json(raw_text: str) -> list:
 def sanitize_drafts(drafts: list, valid_links: dict[str, dict]) -> list:
     fixed = []
     seen = set()
+    allowed_cats = set(CATEGORY_HASHTAGS.keys())
     for d in drafts:
         link = d.get("source_link", "").strip()
         if link not in valid_links or link in seen:
@@ -928,7 +895,6 @@ def sanitize_drafts(drafts: list, valid_links: dict[str, dict]) -> list:
         raw_h = clean_publisher_suffix(d.get("headline", ""))
         raw_c = clean_ellipsis_and_noise(d.get("caption", ""))
 
-        # Strictly reject if Groq failed to translate Tamil script or left broken fragments
         if contains_tamil_script(raw_h) or contains_tamil_script(raw_c):
             continue
 
@@ -938,7 +904,8 @@ def sanitize_drafts(drafts: list, valid_links: dict[str, dict]) -> list:
         if not is_clean_english_sentence(headline, min_words=4) or not is_clean_english_sentence(caption, min_words=10):
             continue
 
-        d["category"] = orig["category"]
+        cat = d.get("category", "").strip().upper()
+        d["category"] = cat if cat in allowed_cats else orig["category"]
         d["headline"] = headline
         d["caption"] = caption
         d["original_title"] = orig["title"]
@@ -946,13 +913,47 @@ def sanitize_drafts(drafts: list, valid_links: dict[str, dict]) -> list:
     return fixed
 
 
+def translate_single_story_with_groq(story: dict) -> dict | None:
+    """Single-item rescue translator so Tamil stories never get dropped if a batch call fails."""
+    if not GROQ_API_KEY:
+        return None
+    prompt = build_rewrite_prompt([story])
+    for model_id in PREFERRED_GROQ_MODELS[:2]:
+        try:
+            resp = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
+                json={
+                    "model": model_id,
+                    "temperature": 0.35,
+                    "max_tokens": 900,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {"role": "system", "content": "Return ONLY valid JSON with key 'drafts'. Translate Tamil into fluent English."},
+                        {"role": "user", "content": prompt},
+                    ],
+                },
+                timeout=25,
+            )
+            if resp.status_code == 200:
+                res = sanitize_drafts(parse_drafts_json(resp.json()["choices"][0]["message"]["content"]), {story["link"]: story})
+                if res:
+                    return res[0]
+        except Exception:
+            pass
+    return None
+
+
 def build_strict_english_fallback(verified_stories: list[dict]) -> list:
-    """Only falls back on stories that were ALREADY 100% pure English—never strips Tamil into broken fragments."""
     drafts = []
     for story in verified_stories:
         if contains_tamil_script(story["title"]) or contains_tamil_script(story.get("article_details", "")):
+            rescued = translate_single_story_with_groq(story)
+            if rescued:
+                drafts.append(rescued)
             continue
-        cfg = CATEGORY_CONFIG[story["category"]]
+
+        tags = CATEGORY_HASHTAGS.get(story["category"], CATEGORY_HASHTAGS["KOLLYWOOD_VIRAL"])
         clean_title = force_english_only(clean_publisher_suffix(story["title"]))
         clean_body = force_english_only(story.get("article_details", ""))
         if not is_clean_english_sentence(clean_title, min_words=5):
@@ -962,7 +963,7 @@ def build_strict_english_fallback(verified_stories: list[dict]) -> list:
         caption = (
             f"{clean_title}. {detail_para}\n\n"
             f"What's your take on this? Drop your thoughts below!\n"
-            f"Follow @_.star._.boy.___ for daily Tamil & Kollywood viral updates {cfg['hashtags']}"
+            f"Follow @_.star._.boy.___ for daily Tamil & Kollywood viral updates {tags}"
         )
         drafts.append({
             "category": story["category"],
@@ -981,7 +982,7 @@ def rewrite_stories_with_groq(verified_stories: list[dict]) -> list[dict]:
         return build_strict_english_fallback(verified_stories)
 
     all_drafts: list[dict] = []
-    batch_size = 5  # Smaller chunks guarantee accurate Tamil->English translation & rich descriptions
+    batch_size = 5
     for i in range(0, len(verified_stories), batch_size):
         chunk = verified_stories[i : i + batch_size]
         chunk_links = {s["link"]: s for s in chunk}
@@ -1001,7 +1002,7 @@ def rewrite_stories_with_groq(verified_stories: list[dict]) -> list[dict]:
                         "messages": [
                             {
                                 "role": "system",
-                                "content": "Return ONLY valid JSON with key 'drafts'. Translate ALL Tamil stories into complete, fluent English. Never output Tamil characters or broken fragments.",
+                                "content": "Return ONLY valid JSON with key 'drafts'. Auto-categorize based on content and translate ALL Tamil stories into complete, fluent English.",
                             },
                             {"role": "user", "content": prompt},
                         ],
@@ -1012,6 +1013,11 @@ def rewrite_stories_with_groq(verified_stories: list[dict]) -> list[dict]:
                     drafts = sanitize_drafts(parse_drafts_json(resp.json()["choices"][0]["message"]["content"]), chunk_links)
                     if drafts:
                         all_drafts.extend(drafts)
+                        # Rescue any individual items missed in this chunk
+                        done_links = {d["source_link"] for d in drafts}
+                        missed = [s for s in chunk if s["link"] not in done_links]
+                        if missed:
+                            all_drafts.extend(build_strict_english_fallback(missed))
                         chunk_done = True
                         break
             except Exception as e:
@@ -1202,7 +1208,7 @@ def main():
         json.dump(batch_records, f, indent=2, ensure_ascii=False)
 
     save_history(history)
-    print(f"🚀 Sent {sent_count} complete English-translated viral cards in {round(time.time() - t0, 1)}s!")
+    print(f"🚀 Sent {sent_count}/{TARGET_TOTAL_CARDS} auto-categorized English viral cards in {round(time.time() - t0, 1)}s!")
 
 
 if __name__ == "__main__":
