@@ -18,7 +18,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageStat, ImageFilte
 from tavily import TavilyClient
 
 # ==============================================================================
-# CONFIGURATION & SECRETS (v15: 100% TAMIL NADU + YOUTUBE VIRAL + PUBITY 4:5)
+# CONFIGURATION & SECRETS (v16: ENGLISH-ONLY + TN/KOLLYWOOD VIRAL + PUBITY 4:5)
 # ==============================================================================
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "").strip()
@@ -83,15 +83,9 @@ TAVILY_SEARCH_JOBS = [
 
 # High-Volume Tamil Cinema, Music & News YouTube Channels (Ranked by Views/Hour Velocity)
 TAMIL_YOUTUBE_FEEDS = [
-    # Kollywood Music & Trailers (Massive Viral Reach)
     ("KOLLYWOOD_VIRAL", "https://www.youtube.com/feeds/videos.xml?channel_id=UCn4rEMqKtwBQ6-oEwbd4PcA"),  # Sony Music South
     ("KOLLYWOOD_VIRAL", "https://www.youtube.com/feeds/videos.xml?channel_id=UC4zWG9LccdWGUlF77LZ8toA"),  # Think Music India
     ("KOLLYWOOD_VIRAL", "https://www.youtube.com/feeds/videos.xml?channel_id=UCBnxEdpoZhmSCGU1Qz_2cQA"),  # Sun TV
-    ("KOLLYWOOD_VIRAL", "https://www.youtube.com/feeds/videos.xml?channel_id=UC821453698"),               # BehindwoodsTV
-    ("KOLLYWOOD_VIRAL", "https://www.youtube.com/feeds/videos.xml?channel_id=UC193728191"),               # Galatta Tamil
-    # Tamil Nadu Breaking & Viral News
-    ("TN_TRENDING", "https://www.youtube.com/feeds/videos.xml?channel_id=UC8Z-0S8_281140848"),           # Polimer News
-    ("TN_TRENDING", "https://www.youtube.com/feeds/videos.xml?channel_id=UC264839102"),               # Thanthi TV
 ]
 
 CATEGORY_CONFIG = {
@@ -272,6 +266,12 @@ def is_tamil_relevant(title: str, summary: str, link: str) -> bool:
     return any(kw in combined for kw in TAMIL_VIRAL_KEYWORDS)
 
 
+def force_english_only(text: str) -> str:
+    # Remove any Tamil/non-Latin Unicode characters that render as boxes in Linux fonts
+    cleaned = re.sub(r"[^\x00-\x7F₹‘’“”–—]+", " ", text)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 # ==============================================================================
 # STAGE 1: YOUTUBE VIRAL VELOCITY + INSTAGRAM/KOLLYWOOD TAVILY + TAMIL RSS
 # ==============================================================================
@@ -321,7 +321,6 @@ def _fetch_tavily_job(job: dict) -> list[dict]:
             if not first_img and idx < len(top_images) and isinstance(top_images[idx], str):
                 first_img = top_images[idx]
 
-            # Boost Instagram & Reddit viral discussions
             is_social = any(d in link.lower() for d in ("instagram.com", "reddit.com"))
             results.append({
                 "title": title[:150],
@@ -350,20 +349,23 @@ def _fetch_youtube_viral_feed(url: str) -> list[dict]:
             if not link or not title or "#shorts" in title.lower():
                 continue
 
-            # Extract real YouTube view count for viral velocity ranking
+            # Require at least 3 English words in title so pure Tamil-script titles don't pollute cards
+            if len(re.findall(r"\b[A-Za-z]{2,}\b", title)) < 3:
+                continue
+
             views = 0
             stats = getattr(entry, "media_statistics", None)
             if isinstance(stats, dict):
                 views = int(stats.get("views", 0) or 0)
             views_per_hour = views / max(1.0, age_hours)
-            viral_bonus = min(140.0, math.log10(max(10, views_per_hour)) * 28.0)
+            viral_bonus = min(130.0, math.log10(max(10, views_per_hour)) * 25.0)
 
             results.append({
                 "title": title[:150],
                 "summary": f"Trending Tamil YouTube video with {views:,} views.",
                 "link": link,
                 "age_hours": age_hours,
-                "base_engagement": 45.0 + viral_bonus,
+                "base_engagement": 35.0 + viral_bonus,
                 "rss_img": extract_rss_entry_image(entry, link),
             })
     except Exception:
@@ -394,7 +396,7 @@ def _fetch_single_rss(url: str) -> list[dict]:
                 "summary": clean_summary,
                 "link": link,
                 "age_hours": age_hours,
-                "base_engagement": 25.0,
+                "base_engagement": 30.0,
                 "rss_img": extract_rss_entry_image(entry, link),
             })
     except Exception:
@@ -598,17 +600,18 @@ def discover_photo_verified_stories(history: dict) -> tuple[list[dict], dict[str
 
 
 # ==============================================================================
-# STAGE 5: PUBITY-STYLE VIRAL HOOK REWRITER (GROQ)
+# STAGE 5: PUBITY-STYLE ENGLISH-ONLY VIRAL HOOK REWRITER (GROQ)
 # ==============================================================================
 def build_rewrite_prompt(verified_stories: list[dict]) -> str:
     return f"""You are Head Editor for @_.star._.boy.___ (a viral Tamil Nadu & Kollywood Instagram page styled like Pubity).
-Rewrite ALL {len(verified_stories)} stories below into ultra-catchy, viral Instagram headlines and return ONLY valid JSON: {{"drafts": [...]}}.
+Rewrite ALL {len(verified_stories)} stories below into ultra-catchy, viral ENGLISH-ONLY Instagram headlines and return ONLY valid JSON: {{"drafts": [...]}}.
 
 RULES:
 1. Keep every story's exact `source_link` and `category`.
-2. `headline`: Ultra-punchy uppercase 6-10 words in Pubity style (e.g., `'JAILER 2' CROSSES ₹280 CRORE AT OVERSEAS BOX OFFICE` or `THALAPATHY VIJAY'S NEXT UPDATE BREAKS INTERNET RECORDS`). Wrap movie titles or viral quotes in single quotes `'...'`. NEVER include website/channel names.
-3. `caption`: 2 short, high-curiosity sentences + 1 viral comment-bait question + `"Follow @_.star._.boy.___ for daily Tamil & Kollywood viral updates ⚡"` + 5 Tamil/Kollywood hashtags including #StarBoy.
-4. Translate any Tamil text into crisp, natural English. Never invent facts.
+2. ENGLISH ONLY: Translate ANY Tamil words or script into fluent English. Never output Tamil script or non-Latin characters.
+3. `headline`: Ultra-punchy uppercase English 6-10 words in Pubity style (e.g., `'JAILER 2' CROSSES ₹280 CRORE AT OVERSEAS BOX OFFICE` or `THALAPATHY VIJAY'S NEXT UPDATE BREAKS INTERNET RECORDS`). Wrap movie titles or viral quotes in single quotes `'...'`. NEVER include website/channel names.
+4. `caption`: 2 short, high-curiosity English sentences + 1 viral comment-bait question + `"Follow @_.star._.boy.___ for daily Tamil & Kollywood viral updates ⚡"` + 5 Tamil/Kollywood hashtags including #StarBoy.
+5. Never invent facts.
 
 STORIES:
 {json.dumps(verified_stories, ensure_ascii=False)}
@@ -645,11 +648,16 @@ def sanitize_drafts(drafts: list, valid_links: dict[str, dict]) -> list:
             continue
         seen.add(link)
         orig = valid_links[link]
-        headline = clean_publisher_suffix(d.get("headline", "")).upper().strip()
-        if not headline:
-            headline = clean_publisher_suffix(orig["title"]).upper()
+
+        headline = force_english_only(clean_publisher_suffix(d.get("headline", ""))).upper().strip()
+        if len(headline.split()) < 3:
+            headline = force_english_only(clean_publisher_suffix(orig["title"])).upper().strip()
+        if len(headline.split()) < 3:
+            continue
+
         d["category"] = orig["category"]
         d["headline"] = headline
+        d["caption"] = force_english_only(d.get("caption", ""))
         d["original_title"] = orig["title"]
         fixed.append(d)
     return fixed
@@ -659,12 +667,14 @@ def build_clean_fallback_drafts(verified_stories: list[dict]) -> list:
     drafts = []
     for story in verified_stories:
         cfg = CATEGORY_CONFIG[story["category"]]
-        clean_title = clean_publisher_suffix(story["title"])
+        clean_title = force_english_only(clean_publisher_suffix(story["title"]))
+        if len(clean_title.split()) < 3:
+            continue
         headline = " ".join(clean_title.upper().split()[:10])
         caption = (
             f"{clean_title}.\n\n"
-            f"What's your reaction to this? Drop your thoughts below! 👇\n"
-            f"Follow @_.star._.boy.___ for daily Tamil & Kollywood viral updates ⚡ {cfg['hashtags']}"
+            f"What's your reaction to this? Drop your thoughts below!\n"
+            f"Follow @_.star._.boy.___ for daily Tamil & Kollywood viral updates {cfg['hashtags']}"
         )
         drafts.append({
             "category": story["category"],
@@ -695,7 +705,10 @@ def rewrite_stories_with_groq(verified_stories: list[dict]) -> list[dict]:
                     "max_tokens": 2200,
                     "response_format": {"type": "json_object"},
                     "messages": [
-                        {"role": "system", "content": "Return ONLY valid JSON with key 'drafts'. Clean English only."},
+                        {
+                            "role": "system",
+                            "content": "Return ONLY valid JSON with key 'drafts'. Translate ALL Tamil script into fluent English. Use ONLY standard English ASCII letters, numbers, and ₹.",
+                        },
                         {"role": "user", "content": prompt},
                     ],
                 },
@@ -714,7 +727,6 @@ def rewrite_stories_with_groq(verified_stories: list[dict]) -> list[dict]:
 # STAGE 6: PUBITY-STYLE 1080x1350 (4:5) VISUAL CARD RENDERER
 # ==============================================================================
 def load_condensed_bold_font(size: int):
-    # Prioritize condensed/impact-style bold fonts matching Pubity's tall editorial typography
     for path in [
         "/usr/share/fonts/truetype/liberation2/LiberationSansNarrow-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSansNarrow-Bold.ttf",
@@ -762,7 +774,7 @@ def fit_cover_face_safe(img: Image.Image, target_w: int = CARD_WIDTH, target_h: 
 
 def render_news_card(draft: dict, raw_photo: Image.Image, index: int) -> str | None:
     W, H = CARD_WIDTH, CARD_HEIGHT
-    headline = draft.get("headline", "").upper().strip()
+    headline = force_english_only(draft.get("headline", "")).upper().strip()
     if not headline or raw_photo is None:
         return None
 
@@ -893,7 +905,7 @@ def main():
         json.dump(batch_records, f, indent=2, ensure_ascii=False)
 
     save_history(history)
-    print(f"🚀 Sent {sent_count} Pubity-style Tamil viral cards in {round(time.time() - t0, 1)}s!")
+    print(f"🚀 Sent {sent_count} Pubity-style English-only Tamil viral cards in {round(time.time() - t0, 1)}s!")
 
 
 if __name__ == "__main__":
