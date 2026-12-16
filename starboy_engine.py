@@ -18,7 +18,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageStat, ImageFilte
 from tavily import TavilyClient
 
 # ==============================================================================
-# CONFIGURATION & SECRETS (v16: ENGLISH-ONLY + TN/KOLLYWOOD VIRAL + PUBITY 4:5)
+# CONFIGURATION & SECRETS (v17: ALL 8 TAMIL PORTALS + ENGLISH-ONLY + PUBITY 4:5)
 # ==============================================================================
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "").strip()
@@ -42,28 +42,67 @@ PREFERRED_GROQ_MODELS = [
 
 GOOGLE_TRENDS_INDIA_RSS = "https://trends.google.com/trending/rss?geo=IN"
 
-# 100% Tamil Nadu & Kollywood Viral Discovery (Zero Telugu/Generic World Noise)
+# 1. Direct Live Scraping of High-Signal Tamil Trending & Hot-News Pages
+DIRECT_PORTAL_PAGES = [
+    {
+        "category": "KOLLYWOOD_VIRAL",
+        "url": "https://cineulagam.com/popular",
+        "domain": "cineulagam.com",
+        "skip_paths": ("/popular", "/tag/", "/category/", "/author/", "/page/", "/videos", "/photos"),
+        "boost": 120.0,
+    },
+    {
+        "category": "KOLLYWOOD_VIRAL",
+        "url": "https://www.onlykollywood.com/",
+        "domain": "onlykollywood.com",
+        "skip_paths": ("/category/", "/tag/", "/author/", "/page/", "/movie-reviews/"),
+        "boost": 115.0,
+    },
+    {
+        "category": "KOLLYWOOD_VIRAL",
+        "url": "https://www.indiaglitz.com/tamil",
+        "domain": "indiaglitz.com",
+        "skip_paths": ("/tamil", "/tag/", "/category/", "/videos", "/photos", "/reviews"),
+        "boost": 105.0,
+    },
+    {
+        "category": "KOLLYWOOD_VIRAL",
+        "url": "https://www.dtnext.in/cinema",
+        "domain": "dtnext.in",
+        "skip_paths": ("/cinema", "/chennai", "/tamilnadu", "/tag/", "/author/"),
+        "boost": 100.0,
+    },
+    {
+        "category": "TN_TRENDING",
+        "url": "https://www.dtnext.in/chennai",
+        "domain": "dtnext.in",
+        "skip_paths": ("/cinema", "/chennai", "/tamilnadu", "/tag/", "/author/"),
+        "boost": 105.0,
+    },
+]
+
+# 2. Tavily Domain Search for Portals & Social Platforms (Behindwoods, Galatta, ChennaiList, Instagram, Reddit)
 TAVILY_SEARCH_JOBS = [
     {
         "category": "KOLLYWOOD_VIRAL",
-        "query": "Tamil cinema Kollywood viral update teaser trailer box office",
-        "domains": ["indiaglitz.com", "galatta.com", "behindwoods.com", "cineulagam.com", "onlykollywood.com"],
+        "query": "Tamil cinema Kollywood viral news teaser trailer box office update",
+        "domains": ["behindwoods.com", "galatta.com", "indiaglitz.com", "onlykollywood.com", "cineulagam.com"],
         "topic": "general",
         "max_results": 8,
     },
     {
         "category": "INSTAGRAM_TN_BUZZ",
-        "query": "site:instagram.com Tamil cinema Kollywood Chennai viral reel post",
+        "query": "site:instagram.com Tamil cinema Kollywood Chennai viral post reel",
         "domains": ["instagram.com"],
         "topic": "general",
         "max_results": 8,
     },
     {
         "category": "TN_TRENDING",
-        "query": "Chennai Tamil Nadu viral news trending today",
-        "domains": ["chennailist.com", "dtnext.in", "oneindia.com", "vikatan.com"],
+        "query": "Chennai viral news trending updates events today",
+        "domains": ["chennailist.com", "dtnext.in", "behindwoods.com"],
         "topic": "general",
-        "max_results": 6,
+        "max_results": 7,
     },
     {
         "category": "KOLLYWOOD_VIRAL",
@@ -81,13 +120,14 @@ TAVILY_SEARCH_JOBS = [
     },
 ]
 
-# High-Volume Tamil Cinema, Music & News YouTube Channels (Ranked by Views/Hour Velocity)
+# 3. High-Volume Tamil Cinema & Music YouTube Channels (Ranked by Views/Hour Velocity)
 TAMIL_YOUTUBE_FEEDS = [
     ("KOLLYWOOD_VIRAL", "https://www.youtube.com/feeds/videos.xml?channel_id=UCn4rEMqKtwBQ6-oEwbd4PcA"),  # Sony Music South
     ("KOLLYWOOD_VIRAL", "https://www.youtube.com/feeds/videos.xml?channel_id=UC4zWG9LccdWGUlF77LZ8toA"),  # Think Music India
     ("KOLLYWOOD_VIRAL", "https://www.youtube.com/feeds/videos.xml?channel_id=UCBnxEdpoZhmSCGU1Qz_2cQA"),  # Sun TV
 ]
 
+# 4. Category Budgets & Clean English RSS Feeds (Cinema Express + Chennai/TN)
 CATEGORY_CONFIG = {
     "KOLLYWOOD_VIRAL": {
         "max_cards": 4,
@@ -105,8 +145,8 @@ CATEGORY_CONFIG = {
     "TN_TRENDING": {
         "max_cards": 3,
         "rss": [
-            "https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss",
             "https://indianexpress.com/section/cities/chennai/feed/",
+            "https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss",
         ],
         "hashtags": "#TamilNadu #Chennai #TNNews #ChennaiUpdates #StarBoy",
     },
@@ -122,6 +162,11 @@ JUNK_OR_EVERGREEN_PATTERNS = [
 ]
 
 OLD_YEAR_REGEX = re.compile(r"\b(201[0-9]|202[0-5])\b")
+
+TRUSTED_TAMIL_DOMAINS = (
+    "cineulagam.com", "onlykollywood.com", "behindwoods.com", "galatta.com",
+    "indiaglitz.com", "cinemaexpress.com", "dtnext.in", "chennailist.com",
+)
 
 TAMIL_VIRAL_KEYWORDS = {
     "rajinikanth", "thalaivar", "kamal", "kamalhaasan", "vijay", "thalapathy",
@@ -261,19 +306,19 @@ def is_tamil_relevant(title: str, summary: str, link: str) -> bool:
     combined = f"{title} {summary} {link}".lower()
     if any(bad in combined for bad in JUNK_OR_EVERGREEN_PATTERNS):
         return False
-    if any(dom in link.lower() for dom in ("indiaglitz", "galatta", "behindwoods", "cineulagam", "onlykollywood", "chennailist", "vikatan", "kollywood", "chennai", "tamilnadu")):
+    if any(dom in link.lower() for dom in TRUSTED_TAMIL_DOMAINS):
         return True
     return any(kw in combined for kw in TAMIL_VIRAL_KEYWORDS)
 
 
 def force_english_only(text: str) -> str:
-    # Remove any Tamil/non-Latin Unicode characters that render as boxes in Linux fonts
+    # Strip any Tamil/non-Latin Unicode characters so Linux fonts never render □□□ boxes
     cleaned = re.sub(r"[^\x00-\x7F₹‘’“”–—]+", " ", text)
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
 # ==============================================================================
-# STAGE 1: YOUTUBE VIRAL VELOCITY + INSTAGRAM/KOLLYWOOD TAVILY + TAMIL RSS
+# STAGE 1: DIRECT PORTAL SCRAPERS + TAVILY + YOUTUBE VELOCITY + TAMIL RSS
 # ==============================================================================
 def fetch_live_google_trends_tokens() -> set[str]:
     trend_tokens: set[str] = set()
@@ -286,6 +331,58 @@ def fetch_live_google_trends_tokens() -> set[str]:
     except Exception:
         pass
     return trend_tokens
+
+
+def _fetch_direct_portal_page(cfg: dict) -> list[dict]:
+    """Scrapes trending/hot sections directly from Cineulagam, Only Kollywood, IndiaGlitz & DT Next."""
+    results = []
+    page_url = cfg["url"]
+    domain = cfg["domain"]
+    try:
+        resp = requests.get(page_url, headers=HEADERS, timeout=8)
+        if resp.status_code != 200:
+            return []
+
+        raw_links = re.findall(
+            r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>([\s\S]*?)</a>',
+            resp.text,
+            re.IGNORECASE,
+        )
+        seen_local = set()
+        for raw_href, inner_html in raw_links:
+            full_href = urljoin(page_url, raw_href.strip())
+            parsed = urlparse(full_href)
+            if domain not in parsed.netloc.lower():
+                continue
+            path_lower = parsed.path.lower().rstrip("/")
+            if len(path_lower) < 12 or any(path_lower.endswith(s) or s in path_lower for s in cfg["skip_paths"]):
+                continue
+            clean_href = normalize_url(full_href)
+            if clean_href in seen_local:
+                continue
+
+            title_text = re.sub(r"<[^>]+>", " ", inner_html)
+            title_text = re.sub(r"\s+", " ", html.unescape(title_text)).strip()
+            if len(title_text) < 20 or OLD_YEAR_REGEX.search(title_text):
+                continue
+            if any(bad in title_text.lower() for bad in JUNK_OR_EVERGREEN_PATTERNS):
+                continue
+
+            seen_local.add(clean_href)
+            results.append({
+                "title": title_text[:150],
+                "summary": f"Trending on {domain}.",
+                "link": full_href,
+                "age_hours": 1.5,
+                "base_engagement": cfg["boost"],
+                "rss_img": "",
+            })
+            if len(results) >= 10:
+                break
+        print(f"🔥 Direct Portal ({domain}): found {len(results)} trending stories")
+    except Exception as e:
+        print(f"⚠️ Direct Portal ({domain}) failed: {str(e)[:90]}")
+    return results
 
 
 def _fetch_tavily_job(job: dict) -> list[dict]:
@@ -326,12 +423,12 @@ def _fetch_tavily_job(job: dict) -> list[dict]:
                 "title": title[:150],
                 "summary": summary,
                 "link": link,
-                "age_hours": 2.5,
-                "base_engagement": 85.0 if is_social else 65.0,
+                "age_hours": 2.0,
+                "base_engagement": 95.0 if is_social else 80.0,
                 "rss_img": first_img,
             })
     except Exception as e:
-        print(f"⚠️ Tavily ({job['domains'][0]}) failed: {str(e)[:100]}")
+        print(f"⚠️ Tavily ({job['domains'][0]}) failed: {str(e)[:90]}")
     return results
 
 
@@ -348,8 +445,6 @@ def _fetch_youtube_viral_feed(url: str) -> list[dict]:
             title = html.unescape(getattr(entry, "title", "")).strip()
             if not link or not title or "#shorts" in title.lower():
                 continue
-
-            # Require at least 3 English words in title so pure Tamil-script titles don't pollute cards
             if len(re.findall(r"\b[A-Za-z]{2,}\b", title)) < 3:
                 continue
 
@@ -358,7 +453,7 @@ def _fetch_youtube_viral_feed(url: str) -> list[dict]:
             if isinstance(stats, dict):
                 views = int(stats.get("views", 0) or 0)
             views_per_hour = views / max(1.0, age_hours)
-            viral_bonus = min(130.0, math.log10(max(10, views_per_hour)) * 25.0)
+            viral_bonus = min(125.0, math.log10(max(10, views_per_hour)) * 24.0)
 
             results.append({
                 "title": title[:150],
@@ -396,7 +491,7 @@ def _fetch_single_rss(url: str) -> list[dict]:
                 "summary": clean_summary,
                 "link": link,
                 "age_hours": age_hours,
-                "base_engagement": 30.0,
+                "base_engagement": 40.0,
                 "rss_img": extract_rss_entry_image(entry, link),
             })
     except Exception:
@@ -521,13 +616,15 @@ def fetch_exact_article_photo(item: dict) -> Image.Image | None:
 
 def discover_photo_verified_stories(history: dict) -> tuple[list[dict], dict[str, Image.Image]]:
     live_trends = fetch_live_google_trends_tokens()
-    print("⚡ Scanning Tamil YouTube Viral Velocity + Instagram + Kollywood & TN Portals...")
+    print("⚡ Scanning Cineulagam, OnlyKollywood, Behindwoods, Galatta, IndiaGlitz, CinemaExpress, DTNext, ChennaiList + YouTube & IG...")
 
     seen_urls = set(history.get("urls", []))
     past_titles = history.get("titles", [])
 
     tasks = []
-    with ThreadPoolExecutor(max_workers=14) as executor:
+    with ThreadPoolExecutor(max_workers=16) as executor:
+        for p_cfg in DIRECT_PORTAL_PAGES:
+            tasks.append((p_cfg["category"], executor.submit(_fetch_direct_portal_page, p_cfg)))
         for job in TAVILY_SEARCH_JOBS:
             tasks.append((job["category"], executor.submit(_fetch_tavily_job, job)))
         for cat_key, yt_url in TAMIL_YOUTUBE_FEEDS:
@@ -608,9 +705,9 @@ Rewrite ALL {len(verified_stories)} stories below into ultra-catchy, viral ENGLI
 
 RULES:
 1. Keep every story's exact `source_link` and `category`.
-2. ENGLISH ONLY: Translate ANY Tamil words or script into fluent English. Never output Tamil script or non-Latin characters.
+2. ENGLISH ONLY: Translate ANY Tamil words or script (such as Cineulagam Tamil titles) into crisp, fluent English. Never output Tamil script or non-Latin characters.
 3. `headline`: Ultra-punchy uppercase English 6-10 words in Pubity style (e.g., `'JAILER 2' CROSSES ₹280 CRORE AT OVERSEAS BOX OFFICE` or `THALAPATHY VIJAY'S NEXT UPDATE BREAKS INTERNET RECORDS`). Wrap movie titles or viral quotes in single quotes `'...'`. NEVER include website/channel names.
-4. `caption`: 2 short, high-curiosity English sentences + 1 viral comment-bait question + `"Follow @_.star._.boy.___ for daily Tamil & Kollywood viral updates ⚡"` + 5 Tamil/Kollywood hashtags including #StarBoy.
+4. `caption`: 2 short, high-curiosity English sentences + 1 viral comment-bait question + `"Follow @_.star._.boy.___ for daily Tamil & Kollywood viral updates"` + 5 Tamil/Kollywood hashtags including #StarBoy.
 5. Never invent facts.
 
 STORIES:
@@ -622,7 +719,7 @@ JSON FORMAT:
 
 def clean_publisher_suffix(title: str) -> str:
     return re.sub(
-        r"\s*[\|\-–—]\s*(The Hindu|Cinema Express|Behindwoods|IndiaGlitz|Galatta|ChennaiList|Cineulagam|Only Kollywood|Sony Music South|Think Music India|Sun TV|Polimer News|Thanthi TV|Times of India|Indian Express|Reddit|Instagram).*$",
+        r"\s*[\|\-–—]\s*(The Hindu|Cinema Express|Behindwoods|IndiaGlitz|Galatta|ChennaiList|Cineulagam|Only Kollywood|DT Next|Sony Music South|Think Music India|Sun TV|Polimer News|Thanthi TV|Times of India|Indian Express|Reddit|Instagram).*$",
         "",
         title,
         flags=re.IGNORECASE,
