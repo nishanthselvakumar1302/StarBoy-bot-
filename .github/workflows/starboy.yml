@@ -1,46 +1,37 @@
-name: STAR BOY Daily News Engine
+name: STAR BOY Viral News Bot
 
 on:
   schedule:
-    # 02:30 UTC = 8:00 AM IST
-    - cron: '30 2 * * *'
-    # 05:30 UTC = 11:00 AM IST
-    - cron: '30 5 * * *'
-    # 08:30 UTC = 2:00 PM IST
-    - cron: '30 8 * * *'
-    # 11:30 UTC = 5:00 PM IST
-    - cron: '30 11 * * *'
-    # 14:30 UTC = 8:00 PM IST
-    - cron: '30 14 * * *'
-    # 17:00 UTC = 10:30 PM IST
-    - cron: '0 17 * * *'
+    - cron: '30 2 * * *'   # 8:00 AM IST
+    - cron: '30 4 * * *'   # 10:00 AM IST
+    - cron: '30 6 * * *'   # 12:00 PM IST
+    - cron: '30 8 * * *'   # 2:00 PM IST
+    - cron: '30 10 * * *'  # 4:00 PM IST
+    - cron: '30 12 * * *'  # 6:00 PM IST
+    - cron: '30 14 * * *'  # 8:00 PM IST
+    - cron: '30 16 * * *'  # 10:00 PM IST
+    - cron: '30 17 * * *'  # 11:00 PM IST
   workflow_dispatch:
-
-concurrency:
-  group: starboy-news-engine
-  cancel-in-progress: false
 
 permissions:
   contents: write
 
 jobs:
-  run-starboy:
+  run-bot:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-          cache: 'pip'
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install feedparser requests pillow tavily-python
 
-      - name: Run STAR BOY News Engine
+      - name: Run STAR BOY Engine
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
@@ -48,51 +39,10 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python starboy_engine.py
 
-      - name: Save updated history.json
+      - name: Commit history, cards & pending batch
         run: |
-          git config user.name "StarBoy Bot"
+          git config user.name "StarBoy-Bot"
           git config user.email "bot@users.noreply.github.com"
-
-          if [ ! -f history.json ]; then
-            echo "history.json was not created by starboy_engine.py"
-            exit 0
-          fi
-
-          if [ -n "$(git status --porcelain history.json)" ]; then
-            cp history.json /tmp/new_history.json
-            git checkout -- history.json 2>/dev/null || rm -f history.json
-            git pull --rebase origin main
-            python3 - << 'EOF'
-          import json, os
-
-          def safe_load(path):
-              if not os.path.exists(path):
-                  return {"urls": [], "titles": []}
-              try:
-                  with open(path, encoding="utf-8") as f:
-                      data = json.load(f)
-                      if isinstance(data, list):
-                          return {"urls": data, "titles": []}
-                      if isinstance(data, dict):
-                          return {"urls": data.get("urls", []), "titles": data.get("titles", [])}
-              except Exception:
-                  pass
-              return {"urls": [], "titles": []}
-
-          old = safe_load("history.json")
-          new = safe_load("/tmp/new_history.json")
-          merged = {
-              "urls": list(dict.fromkeys(old["urls"] + new["urls"]))[-1000:],
-              "titles": list(dict.fromkeys(old["titles"] + new["titles"]))[-250:],
-          }
-          with open("history.json", "w", encoding="utf-8") as f:
-              json.dump(merged, f, indent=2, ensure_ascii=False)
-          EOF
-            git add -f history.json
-            if ! git diff --quiet --staged; then
-              git commit -m "Update posted news history [skip ci]"
-              git push origin main
-            fi
-          else
-            echo "No changes to history.json"
-          fi
+          git add history.json pending_batch.json output_cards/
+          git diff --staged --quiet || git commit -m "chore: update StarBoy cards & history"
+          git push
