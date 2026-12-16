@@ -18,7 +18,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageStat, ImageFilte
 from tavily import TavilyClient
 
 # ==============================================================================
-# CONFIGURATION & SECRETS (v21: CLEAN BODY + RELIABLE GROQ + 10 COMPLETE CARDS)
+# CONFIGURATION & SECRETS (v22: AUTO GROQ MODEL DISCOVERY + CLEAN BODY + 10 CARDS)
 # ==============================================================================
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "").strip()
@@ -36,7 +36,7 @@ MAX_ARTICLE_AGE_HOURS = 36
 CARD_WIDTH = 1080
 CARD_HEIGHT = 1350  # 4:5 Full-Screen Instagram Portrait (Pubity style)
 
-PREFERRED_GROQ_MODELS = [
+FALLBACK_GROQ_MODELS = [
     "llama-3.3-70b-versatile",
     "llama-3.1-8b-instant",
     "meta-llama/llama-4-scout-17b-16e-instruct",
@@ -44,7 +44,7 @@ PREFERRED_GROQ_MODELS = [
 
 GOOGLE_TRENDS_INDIA_RSS = "https://trends.google.com/trending/rss?geo=IN"
 
-# 1. Direct Live Scraping of All Requested Tamil, Cinema & World Portals
+# 1. Direct Live Scraping of All Requested Tamil, Cinema & World Portals (No Behindwoods)
 DIRECT_PORTAL_PAGES = [
     {
         "url": "https://www.dailythanthi.com/cinema/cinemanews",
@@ -280,7 +280,6 @@ def classify_story_by_content(title: str, body: str, link: str) -> str:
     if "instagram.com" in lower_link:
         return "INSTAGRAM_TN_BUZZ"
 
-    # Classify strictly from title + clean summary so footer words never misclassify TN news
     combined = f"{title} {body[:260]}".lower()
     cinema_hits = sum(1 for kw in CINEMA_KEYWORDS if kw in combined)
     sports_hits = sum(1 for kw in SPORTS_KEYWORDS if kw in combined)
@@ -299,7 +298,12 @@ def classify_story_by_content(title: str, body: str, link: str) -> str:
 
 def clean_ellipsis_and_noise(text: str) -> str:
     t = html.unescape(text or "").strip()
-    t = re.sub(r"Updated on\s*:\s*\d{1,2}\s+[A-Za-z]+\s+\d{4},?\s*\d{1,2}:\d{2}\s*(?:am|pm)?\s*(?:Copied)?", " ", t, flags=re.IGNORECASE)
+    t = re.sub(
+        r"Updated on\s*:\s*\d{1,2}\s+[A-Za-z]+\s+\d{4},?\s*\d{1,2}:\d{2}\s*(?:am|pm)?\s*(?:Copied)?",
+        " ",
+        t,
+        flags=re.IGNORECASE,
+    )
     t = re.sub(r"(\s*[\.…]{2,}\s*)+$", "", t)
     t = re.sub(r"\s*[\.…]{3,}\s*", " ", t)
     t = re.sub(r"[\s:;,\-–—]+$", "", t)
@@ -326,7 +330,6 @@ def force_english_only(text: str) -> str:
 
 
 def make_complete_short_headline(clean_title: str, max_words: int = 11) -> str:
-    """Builds a complete headline without chopping mid-clause."""
     for sep in (" | ", " - ", " – ", " — "):
         if sep in clean_title:
             parts = [p.strip() for p in clean_title.split(sep) if len(p.strip().split()) >= 4]
@@ -714,7 +717,6 @@ def extract_article_details_from_html(html_text: str, fallback_title: str, fallb
         if len(cand) >= len(full_title) and not OLD_YEAR_REGEX.search(cand):
             full_title = cand[:220]
 
-    # Prefer clean og:description first so site navigation/subscription menus never pollute the text
     og_desc = ""
     og_d = re.search(r'<meta[^>]+property=["\']og:description["\'][^>]+content=["\']([^"\']+)["\']', html_text, re.IGNORECASE)
     if not og_d:
@@ -722,7 +724,6 @@ def extract_article_details_from_html(html_text: str, fallback_title: str, fallb
     if og_d:
         og_desc = clean_ellipsis_and_noise(og_d.group(1))
 
-    # Strip header, nav, footer, aside before scanning paragraphs
     body_zone = re.sub(r"<(header|nav|footer|aside|script|style)[^>]*>[\s\S]*?</\1>", " ", html_text, flags=re.IGNORECASE)
     paragraphs = re.findall(r"<p[^>]*>([\s\S]*?)</p>", body_zone, re.IGNORECASE)
     clean_paras = []
@@ -874,8 +875,40 @@ def discover_photo_verified_stories(history: dict) -> tuple[list[dict], dict[str
 
 
 # ==============================================================================
-# STAGE 5: GROQ ENGLISH TRANSLATION + CONTEXTUAL CATEGORIZATION + PUBITY HOOKS
+# STAGE 5: DYNAMIC GROQ MODEL DISCOVERY + ENGLISH TRANSLATION + PUBITY HOOKS
 # ==============================================================================
+def get_available_groq_models() -> list[str]:
+    """Queries Groq's live /models endpoint so deprecated model IDs never cause HTTP 404s."""
+    if not GROQ_API_KEY:
+        return []
+    try:
+        resp = requests.get(
+            "https://api.groq.com/openai/v1/models",
+            headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+            timeout=15,
+        )
+        if resp.status_code == 200:
+            models = resp.json().get("data", [])
+            skip_terms = ("whisper", "guard", "tts", "playai", "embed", "safeguard")
+            chat_models = [
+                m["id"]
+                for m in models
+                if m.get("id") and not any(s in m["id"].lower() for s in skip_terms)
+            ]
+            priority_order = ("70b", "32b", "120b", "qwen", "llama-4", "llama-3", "gemma", "mistral", "8b")
+            chat_models.sort(
+                key=lambda mid: next((i for i, k in enumerate(priority_order) if k in mid.lower()), 99)
+            )
+            if chat_models:
+                print(f"🤖 Active Groq models detected: {chat_models[:4]}")
+                return chat_models[:4]
+        else:
+            print(f"⚠️ Groq /models HTTP {resp.status_code}: {resp.text[:140]}")
+    except Exception as e:
+        print(f"⚠️ Groq /models lookup failed: {str(e)[:90]}")
+    return FALLBACK_GROQ_MODELS
+
+
 def build_rewrite_prompt(verified_stories: list[dict]) -> str:
     return f"""You are Head Editor for @_.star._.boy.___ (a viral Tamil Nadu & Kollywood Instagram page styled like Pubity).
 Process ALL {len(verified_stories)} stories below and return ONLY valid JSON: {{"drafts": [...]}}.
@@ -952,11 +985,12 @@ def sanitize_drafts(drafts: list, valid_links: dict[str, dict]) -> list:
     return fixed
 
 
-def translate_single_story_with_groq(story: dict) -> dict | None:
+def translate_single_story_with_groq(story: dict, active_models: list[str] | None = None) -> dict | None:
     if not GROQ_API_KEY:
         return None
+    models_to_try = active_models or get_available_groq_models()
     prompt = build_rewrite_prompt([story])
-    for model_id in PREFERRED_GROQ_MODELS:
+    for model_id in models_to_try:
         try:
             resp = requests.post(
                 "https://api.groq.com/openai/v1/chat/completions",
@@ -980,15 +1014,15 @@ def translate_single_story_with_groq(story: dict) -> dict | None:
                 print(f"⚠️ Groq single ({model_id}) HTTP {resp.status_code}: {resp.text[:120]}")
         except Exception as e:
             print(f"⚠️ Groq single ({model_id}) error: {str(e)[:90]}")
-        time.sleep(0.8)
+        time.sleep(0.5)
     return None
 
 
-def build_strict_english_fallback(verified_stories: list[dict]) -> list:
+def build_strict_english_fallback(verified_stories: list[dict], active_models: list[str] | None = None) -> list:
     drafts = []
     for story in verified_stories:
         if contains_tamil_script(story["title"]) or contains_tamil_script(story.get("article_details", "")):
-            rescued = translate_single_story_with_groq(story)
+            rescued = translate_single_story_with_groq(story, active_models)
             if rescued:
                 drafts.append(rescued)
             continue
@@ -1023,6 +1057,7 @@ def rewrite_stories_with_groq(verified_stories: list[dict]) -> list[dict]:
         print("⚠️ GROQ_API_KEY is empty! Using strict English fallback.")
         return build_strict_english_fallback(verified_stories)
 
+    active_models = get_available_groq_models()
     all_drafts: list[dict] = []
     batch_size = 5
     for i in range(0, len(verified_stories), batch_size):
@@ -1033,7 +1068,7 @@ def rewrite_stories_with_groq(verified_stories: list[dict]) -> list[dict]:
         prompt = build_rewrite_prompt(chunk)
         chunk_done = False
 
-        for model_id in PREFERRED_GROQ_MODELS:
+        for model_id in active_models:
             try:
                 resp = requests.post(
                     "https://api.groq.com/openai/v1/chat/completions",
@@ -1059,17 +1094,17 @@ def rewrite_stories_with_groq(verified_stories: list[dict]) -> list[dict]:
                         done_links = {d["source_link"] for d in drafts}
                         missed = [s for s in chunk if s["link"] not in done_links]
                         if missed:
-                            all_drafts.extend(build_strict_english_fallback(missed))
+                            all_drafts.extend(build_strict_english_fallback(missed, active_models))
                         chunk_done = True
                         break
                 else:
                     print(f"⚠️ Groq batch ({model_id}) HTTP {resp.status_code}: {resp.text[:140]}")
             except Exception as e:
                 print(f"⚠️ Groq batch ({model_id}) exception: {str(e)[:100]}")
-            time.sleep(1.0)
+            time.sleep(0.8)
 
         if not chunk_done:
-            all_drafts.extend(build_strict_english_fallback(chunk))
+            all_drafts.extend(build_strict_english_fallback(chunk, active_models))
 
     return all_drafts
 
