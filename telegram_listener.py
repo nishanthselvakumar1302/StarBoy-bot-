@@ -55,7 +55,7 @@ def safe_json(resp):
 
 
 def format_hashtags(raw):
-    """Converts list or stringified Python list like \"['#Tag1', '#Tag2']\" into clean hashtags."""
+    """Converts a list or stringified list like \"['#Tag1', '#Tag2']\" into clean hashtags."""
     if isinstance(raw, list):
         return " ".join(str(x).strip() for x in raw if str(x).strip())
     text = str(raw or "").strip()
@@ -114,67 +114,82 @@ def resolve_image_url(draft):
 
 
 def get_graph_host(token):
-    # EAA... tokens belong to graph.facebook.com; IG... tokens belong to graph.instagram.com
+    # Unified Login / Facebook Login tokens (EAA...) use graph.facebook.com;
+    # Instagram Login tokens (IG...) use graph.instagram.com.
     if token.startswith("EAA"):
         return f"https://graph.facebook.com/{GRAPH_VERSION}"
     return f"https://graph.instagram.com/{GRAPH_VERSION}"
 
 
 def publish_to_instagram(image_url, caption):
-    """Official 3-step Meta Instagram Graph API publishing flow (JPEG required)."""
+    """3-step Meta Instagram Graph API publishing flow (JPEG on public HTTPS URL required)."""
     if not (IG_USER_ID and IG_ACCESS_TOKEN):
         return False, "Missing IG_USER_ID or IG_ACCESS_TOKEN secret."
     if not image_url:
         return False, "Missing public image_url."
-    if image_url.lower().endswith(".png"):
-        return False, "Instagram API requires JPEG (.jpg), not .png."
+    url_path = image_url.lower().split("?")[0]
+    if url_path.endswith((".png", ".webp", ".heic")):
+        return False, "Instagram API requires JPEG (.jpg), not PNG/WebP/HEIC."
 
     host = get_graph_host(IG_ACCESS_TOKEN)
     print(f"🔑 Token check: prefix='{IG_ACCESS_TOKEN[:4]}', length={len(IG_ACCESS_TOKEN)}, host={host}")
     print(f"📤 Publishing image URL: {image_url}")
 
-    # Step 1: Create media container
-    r1 = requests.post(
-        f"{host}/{IG_USER_ID}/media",
-        params={"access_token": IG_ACCESS_TOKEN},
-        json={
-            "image_url": image_url,
-            "caption": caption[:2200],
-        },
-        timeout=30,
-    )
-    j1 = safe_json(r1)
-    if r1.status_code != 200 or "id" not in j1:
-        return False, f"Container error ({r1.status_code}): {r1.text[:250]}"
-    container_id = j1["id"]
-    print(f"📦 Container created: {container_id}")
-
-    # Step 2: Poll until container is FINISHED
-    for _ in range(12):
-        time.sleep(2)
-        r2 = requests.get(
-            f"{host}/{container_id}",
-            params={"fields": "status_code", "access_token": IG_ACCESS_TOKEN},
-            timeout=15,
+    try:
+        # Step 1: Create media container (send token in form body, not URL)
+        r1 = requests.post(
+            f"{host}/{IG_USER_ID}/media",
+            data={
+                "image_url": image_url,
+                "caption": caption[:2200],
+                "access_token": IG_ACCESS_TOKEN,
+            },
+            timeout=30,
         )
-        status = safe_json(r2).get("status_code")
-        print(f"⏳ Container status: {status}")
-        if status == "FINISHED":
-            break
-        if status in ("ERROR", "EXPIRED"):
-            return False, f"Container failed with status: {status}"
+        j1 = safe_json(r1)
+        if r1.status_code != 200 or "id" not in j1:
+            return False, f"Container error ({r1.status_code}): {r1.text[:280]}"
+        container_id = j1["id"]
+        print(f"📦 Container created: {container_id}")
 
-    # Step 3: Publish container
-    r3 = requests.post(
-        f"{host}/{IG_USER_ID}/media_publish",
-        params={"access_token": IG_ACCESS_TOKEN},
-        json={"creation_id": container_id},
-        timeout=30,
-    )
-    j3 = safe_json(r3)
-    if r3.status_code == 200 and "id" in j3:
-        return True, j3["id"]
-    return False, f"Publish error ({r3.status_code}): {r3.text[:250]}"
+        # Step 2: Poll container until status_code is FINISHED
+        last_status = None
+        for _ in range(15):
+            time.sleep(2)
+            r2 = requests.get(
+                f"{host}/{container_id}",
+                params={"fields": "status_code", "access_token": IG_ACCESS_TOKEN},
+                timeout=15,
+            )
+            j2 = safe_json(r2)
+            if r2.status_code != 200:
+                return False, f"Status check error ({r2.status_code}): {r2.text[:220]}"
+            last_status = j2.get("status_code")
+            print(f"⏳ Container status: {last_status}")
+            if last_status == "FINISHED":
+                break
+            if last_status in ("ERROR", "EXPIRED"):
+                return False, f"Container failed with status: {last_status}"
+
+        if last_status != "FINISHED":
+            return False, f"Container timed out before FINISHED (last status: {last_status})."
+
+        # Step 3: Publish media container
+        r3 = requests.post(
+            f"{host}/{IG_USER_ID}/media_publish",
+            data={
+                "creation_id": container_id,
+                "access_token": IG_ACCESS_TOKEN,
+            },
+            timeout=30,
+        )
+        j3 = safe_json(r3)
+        if r3.status_code == 200 and "id" in j3:
+            return True, j3["id"]
+        return False, f"Publish error ({r3.status_code}): {r3.text[:280]}"
+
+    except requests.RequestException as exc:
+        return False, f"Network error calling Meta API: {exc}"
 
 
 def find_draft(batch, idx):
@@ -186,6 +201,30 @@ def find_draft(batch, idx):
     return None
 
 
+def log_bot_diagnostics():
+    """Logs bot identity and webhook status (no secrets) when 0 updates are returned."""
+    try:
+        me = safe_json(requests.get(f"{BASE_URL}/getMe", timeout=10))
+        if me.get("ok"):
+            bot_info = me.get("result", {})
+            print(f"🤖 Bot check: @{bot_info.get('username')} (id={bot_info.get('id')})")
+        else:
+            print(f"⚠️ getMe failed: {me}")
+
+        wh = safe_json(requests.get(f"{BASE_URL}/getWebhookInfo", timeout=10))
+        if wh.get("ok"):
+            info = wh.get("result", {})
+            print(
+                "🔎 Webhook info: "
+                f"url='{info.get('url', '')}', "
+                f"pending={info.get('pending_update_count', 0)}, "
+                f"allowed_updates={info.get('allowed_updates', 'all')}, "
+                f"last_error='{info.get('last_error_message', '')}'"
+            )
+    except Exception as exc:
+        print(f"⚠️ Diagnostic check failed: {exc}")
+
+
 def handle_callback(callback_query):
     cb_id = callback_query["id"]
     data = callback_query.get("data", "")
@@ -194,6 +233,7 @@ def handle_callback(callback_query):
     message_id = msg.get("message_id")
 
     if chat_id != TELEGRAM_CHAT_ID:
+        print(f"⚠️ Ignored callback from chat_id={chat_id} (does not match TELEGRAM_CHAT_ID secret).")
         return
 
     if data.startswith("approve_"):
@@ -219,9 +259,9 @@ def handle_callback(callback_query):
         image_url = resolve_image_url(draft)
 
         ok, info = publish_to_instagram(image_url, caption_full)
-        clear_inline_buttons(chat_id, message_id)
 
         if ok:
+            clear_inline_buttons(chat_id, message_id)
             draft["status"] = "PUBLISHED"
             draft["ig_media_id"] = info
             save_json(QUEUE_FILE, batch)
@@ -239,10 +279,12 @@ def handle_callback(callback_query):
             )
             print(f"✅ Published Draft #{idx} (Media ID: {info})")
         else:
+            # Keep buttons on failure so you can fix the issue and tap Approve again
             answer_callback(cb_id, f"⚠️ Publish failed: {info[:80]}")
             send_message(
                 chat_id,
                 f"⚠️ Draft #{idx} Approved, but Instagram publish failed:\n{info}\n\n"
+                f"(Approve button kept active so you can retry after fixing.)\n\n"
                 f"--- COPY CAPTION BELOW ---\n\n{caption_full}",
             )
             print(f"⚠️ Draft #{idx} failed: {info}")
@@ -268,6 +310,7 @@ def handle_text_command(message):
     text = message.get("text", "").strip().lower()
 
     if chat_id != TELEGRAM_CHAT_ID:
+        print(f"⚠️ Ignored message from chat_id={chat_id} (does not match TELEGRAM_CHAT_ID secret).")
         return
 
     if text == "/status":
@@ -280,6 +323,7 @@ def handle_text_command(message):
             f"⏳ Pending cards in current batch: {pending_count}\n"
             f"📊 Total published posts logged: {len(approved)}",
         )
+        print("🟢 Replied to /status command.")
 
 
 def run_once():
@@ -294,27 +338,36 @@ def run_once():
     }
     if offset is not None:
         params["offset"] = offset
+    print(f"📡 Polling Telegram (offset={offset})...")
 
-    resp = requests.get(f"{BASE_URL}/getUpdates", params=params, timeout=20)
-    data = safe_json(resp)
-
-    if not data.get("ok") and data.get("error_code") == 409:
-        print("🧹 Active webhook detected—deleting webhook and retrying...")
-        del_resp = requests.post(
-            f"{BASE_URL}/deleteWebhook",
-            json={"drop_pending_updates": False},
-            timeout=15,
-        )
-        print(f"🧹 deleteWebhook response: {del_resp.text[:160]}")
+    try:
         resp = requests.get(f"{BASE_URL}/getUpdates", params=params, timeout=20)
         data = safe_json(resp)
 
+        if not data.get("ok") and data.get("error_code") == 409:
+            print("🧹 Active webhook detected—deleting webhook and retrying...")
+            del_resp = requests.post(
+                f"{BASE_URL}/deleteWebhook",
+                json={"drop_pending_updates": False},
+                timeout=15,
+            )
+            print(f"🧹 deleteWebhook response: {del_resp.text[:160]}")
+            resp = requests.get(f"{BASE_URL}/getUpdates", params=params, timeout=20)
+            data = safe_json(resp)
+    except requests.RequestException as exc:
+        print(f"❌ Network error polling Telegram: {exc}")
+        return
+
     if not data.get("ok"):
-        print(f"❌ Telegram getUpdates error: {resp.text[:200]}")
+        print(f"❌ Telegram getUpdates error: {resp.text[:250]}")
         return
 
     updates = data.get("result", [])
     print(f"📬 Fetched {len(updates)} Telegram update(s).")
+
+    if not updates:
+        log_bot_diagnostics()
+        return
 
     for update in updates:
         offset = update["update_id"] + 1
