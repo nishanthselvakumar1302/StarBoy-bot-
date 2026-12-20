@@ -1,12 +1,14 @@
-import os
 import json
+import os
 import time
-import subprocess
 import requests
 
-# 1. CONFIGURATION (Use environment variables or paste your Telegram keys)
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "PASTE_YOUR_TELEGRAM_BOT_TOKEN")
-TELEGRAM_CHAT_ID = str(os.getenv("TELEGRAM_CHAT_ID", "PASTE_YOUR_TELEGRAM_CHAT_ID"))
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_CHAT_ID = str(os.getenv("TELEGRAM_CHAT_ID", "")).strip()
+IG_USER_ID = os.getenv("IG_USER_ID", "").strip()
+IG_ACCESS_TOKEN = os.getenv("IG_ACCESS_TOKEN", "").strip()
+GITHUB_REPOSITORY = os.getenv("GITHUB_REPOSITORY", "nishanthselvakumar1302/starboy-bot").strip()
+GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main").strip()
 
 QUEUE_FILE = "pending_batch.json"
 APPROVED_FILE = "approved_ready.json"
@@ -14,15 +16,21 @@ OFFSET_FILE = "tg_offset.txt"
 
 BASE_URL = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}"
 
+
 def load_json(path, default):
     if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return default
     return default
+
 
 def save_json(path, data):
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
+
 
 def load_offset():
     if os.path.exists(OFFSET_FILE):
@@ -31,23 +39,29 @@ def load_offset():
             return int(val) if val.isdigit() else None
     return None
 
+
 def save_offset(offset):
     with open(OFFSET_FILE, "w", encoding="utf-8") as f:
         f.write(str(offset))
 
+
 def answer_callback(callback_id, text):
     requests.post(
         f"{BASE_URL}/answerCallbackQuery",
-        json={"callback_query_id": callback_id, "text": text},
+        json={"callback_query_id": callback_id, "text": text[:190], "show_alert": True},
         timeout=10,
     )
 
+
 def clear_inline_buttons(chat_id, message_id):
+    if not message_id:
+        return
     requests.post(
         f"{BASE_URL}/editMessageReplyMarkup",
         json={"chat_id": chat_id, "message_id": message_id, "reply_markup": {"inline_keyboard": []}},
         timeout=10,
     )
+
 
 def send_message(chat_id, text):
     requests.post(
@@ -55,6 +69,84 @@ def send_message(chat_id, text):
         json={"chat_id": chat_id, "text": text, "disable_web_page_preview": True},
         timeout=15,
     )
+
+
+def resolve_image_url(draft):
+    if draft.get("image_url"):
+        return draft["image_url"]
+    img_path = draft.get("image_path", "").replace("\\", "/").lstrip("./")
+    if img_path and GITHUB_REPOSITORY:
+        return f"https://raw.githubusercontent.com/{GITHUB_REPOSITORY}/{GITHUB_BRANCH}/{img_path}"
+    return ""
+
+
+def safe_json(resp):
+    try:
+        return resp.json()
+    except Exception:
+        return {}
+
+
+def publish_to_instagram(image_url, caption):
+    """Official 3-step Meta Instagram Graph API publishing flow (JPEG required)."""
+    if not (IG_USER_ID and IG_ACCESS_TOKEN):
+        return False, "Missing IG_USER_ID or IG_ACCESS_TOKEN secret."
+    if not image_url:
+        return False, "Missing public image_url."
+    if image_url.lower().endswith(".png"):
+        return False, "Instagram API requires JPEG (.jpg), not .png."
+
+    base = f"https://graph.instagram.com/{IG_USER_ID}"
+
+    # Step 1: Create media container
+    r1 = requests.post(
+        f"{base}/media",
+        data={
+            "image_url": image_url,
+            "caption": caption[:2200],
+            "access_token": IG_ACCESS_TOKEN,
+        },
+        timeout=30,
+    )
+    j1 = safe_json(r1)
+    if r1.status_code != 200 or "id" not in j1:
+        return False, f"Container error ({r1.status_code}): {r1.text[:220]}"
+    container_id = j1["id"]
+
+    # Step 2: Poll until container is FINISHED
+    for _ in range(12):
+        time.sleep(2)
+        r2 = requests.get(
+            f"https://graph.instagram.com/{container_id}",
+            params={"fields": "status_code", "access_token": IG_ACCESS_TOKEN},
+            timeout=15,
+        )
+        status = safe_json(r2).get("status_code")
+        if status == "FINISHED":
+            break
+        if status in ("ERROR", "EXPIRED"):
+            return False, f"Container failed with status: {status}"
+
+    # Step 3: Publish container
+    r3 = requests.post(
+        f"{base}/media_publish",
+        data={"creation_id": container_id, "access_token": IG_ACCESS_TOKEN},
+        timeout=30,
+    )
+    j3 = safe_json(r3)
+    if r3.status_code == 200 and "id" in j3:
+        return True, j3["id"]
+    return False, f"Publish error ({r3.status_code}): {r3.text[:220]}"
+
+
+def find_draft(batch, idx):
+    for item in batch:
+        if item.get("index") == idx:
+            return item
+    if 1 <= idx <= len(batch):
+        return batch[idx - 1]
+    return None
+
 
 def handle_callback(callback_query):
     cb_id = callback_query["id"]
@@ -67,36 +159,70 @@ def handle_callback(callback_query):
         return
 
     if data.startswith("approve_"):
-        idx = int(data.split("_")[1])
+        try:
+            idx = int(data.split("_")[1])
+        except (IndexError, ValueError):
+            answer_callback(cb_id, "Invalid approval payload.")
+            return
+
         batch = load_json(QUEUE_FILE, [])
-        if 1 <= idx <= len(batch):
-            draft = batch[idx - 1]
-            draft["status"] = "APPROVED"
+        draft = find_draft(batch, idx)
+        if not draft:
+            answer_callback(cb_id, "⚠️ Draft batch expired. Run workflow for fresh drafts.")
+            return
+
+        if draft.get("status") == "PUBLISHED":
+            clear_inline_buttons(chat_id, message_id)
+            answer_callback(cb_id, f"ℹ️ Draft #{idx} was already published.")
+            return
+
+        caption_full = f"{draft.get('caption', '')}\n\n{draft.get('hashtags', '')}".strip()
+        image_url = resolve_image_url(draft)
+
+        ok, info = publish_to_instagram(image_url, caption_full)
+        clear_inline_buttons(chat_id, message_id)
+
+        if ok:
+            draft["status"] = "PUBLISHED"
+            draft["ig_media_id"] = info
+            save_json(QUEUE_FILE, batch)
+
             approved = load_json(APPROVED_FILE, [])
             approved.append(draft)
             save_json(APPROVED_FILE, approved[-100:])
 
-            answer_callback(cb_id, f"✅ Draft #{idx} Approved!")
-            clear_inline_buttons(chat_id, message_id)
-
-            ready_text = (
-                f"✅ APPROVED FOR @_.star._.boy.___ [{draft.get('tag', '')}]\n"
-                f"🖼️ File: {draft.get('image_path', '')}\n\n"
-                f"--- COPY CAPTION BELOW ---\n\n"
-                f"{draft.get('caption', '')}\n\n"
-                f"{draft.get('hashtags', '')}"
+            answer_callback(cb_id, f"✅ Draft #{idx} Published to Instagram!")
+            send_message(
+                chat_id,
+                f"✅ PUBLISHED LIVE TO INSTAGRAM [{draft.get('tag', '')}]\n"
+                f"🆔 Media ID: {info}\n"
+                f"📰 {draft.get('headline', '')}",
             )
-            send_message(chat_id, ready_text)
-            print(f"✅ Approved Draft #{idx}: {draft.get('headline', '')}")
+            print(f"✅ Published Draft #{idx} (Media ID: {info})")
         else:
-            answer_callback(cb_id, "⚠️ Draft batch expired. Send /run for fresh drafts.")
+            answer_callback(cb_id, f"⚠️ Publish failed: {info[:80]}")
+            send_message(
+                chat_id,
+                f"⚠️ Draft #{idx} Approved, but Instagram publish failed:\n{info}\n\n"
+                f"--- COPY CAPTION BELOW ---\n\n{caption_full}",
+            )
+            print(f"⚠️ Draft #{idx} failed: {info}")
 
     elif data.startswith("reject_"):
-        idx = int(data.split("_")[1])
+        try:
+            idx = int(data.split("_")[1])
+        except (IndexError, ValueError):
+            return
+        batch = load_json(QUEUE_FILE, [])
+        draft = find_draft(batch, idx)
+        if draft:
+            draft["status"] = "REJECTED"
+            save_json(QUEUE_FILE, batch)
         answer_callback(cb_id, f"❌ Draft #{idx} Rejected.")
         clear_inline_buttons(chat_id, message_id)
         send_message(chat_id, f"🗑️ Skipped Draft #{idx}.")
         print(f"❌ Rejected Draft #{idx}")
+
 
 def handle_text_command(message):
     chat_id = str(message.get("chat", {}).get("id", ""))
@@ -105,44 +231,46 @@ def handle_text_command(message):
     if chat_id != TELEGRAM_CHAT_ID:
         return
 
-    if text == "/run":
-        send_message(chat_id, "⏳ Scanning all 5 categories and generating fresh cards...")
-        print("🚀 Triggered starboy_engine.py from Telegram /run command...")
-        subprocess.Popen(["py", "starboy_engine.py"])
-    elif text == "/status":
+    if text == "/status":
         approved = load_json(APPROVED_FILE, [])
-        send_message(chat_id, f"🟢 STAR BOY Listener is active.\n📊 Total approved posts logged: {len(approved)}\n💡 Send /run anytime to fetch fresh news.")
+        pending = load_json(QUEUE_FILE, [])
+        pending_count = sum(1 for item in pending if item.get("status") == "PENDING")
+        send_message(
+            chat_id,
+            f"🟢 STAR BOY Approve Listener is active.\n"
+            f"⏳ Pending cards in current batch: {pending_count}\n"
+            f"📊 Total published posts logged: {len(approved)}",
+        )
 
-def run_listener():
-    print("🎧 STAR BOY Telegram Listener started! Waiting for your Approve/Reject taps...")
+
+def run_once():
+    if not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID):
+        print("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID.")
+        return
+
     offset = load_offset()
+    params = {
+        "timeout": 5,
+        "allowed_updates": json.dumps(["callback_query", "message"]),
+    }
+    if offset is not None:
+        params["offset"] = offset
 
-    while True:
-        try:
-            params = {"timeout": 25, "allowed_updates": ["callback_query", "message"]}
-            if offset is not None:
-                params["offset"] = offset
+    resp = requests.get(f"{BASE_URL}/getUpdates", params=params, timeout=20)
+    data = safe_json(resp)
+    if not data.get("ok"):
+        print(f"Telegram getUpdates error: {resp.text[:200]}")
+        return
 
-            resp = requests.get(f"{BASE_URL}/getUpdates", params=params, timeout=35).json()
-            if not resp.get("ok"):
-                time.sleep(3)
-                continue
+    for update in data.get("result", []):
+        offset = update["update_id"] + 1
+        save_offset(offset)
 
-            for update in resp.get("result", []):
-                offset = update["update_id"] + 1
-                save_offset(offset)
+        if "callback_query" in update:
+            handle_callback(update["callback_query"])
+        elif "message" in update and "text" in update["message"]:
+            handle_text_command(update["message"])
 
-                if "callback_query" in update:
-                    handle_callback(update["callback_query"])
-                elif "message" in update and "text" in update["message"]:
-                    handle_text_command(update["message"])
-
-        except KeyboardInterrupt:
-            print("\n🛑 Listener stopped.")
-            break
-        except Exception as e:
-            print(f"⚠️ Connection hiccup ({e}), retrying in 3s...")
-            time.sleep(3)
 
 if __name__ == "__main__":
-    run_listener()
+    run_once()
