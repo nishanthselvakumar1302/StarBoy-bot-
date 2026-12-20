@@ -34,12 +34,16 @@ jobs:
         run: python telegram_listener.py
 
       - name: Commit updated offset & approved log
-        run: |
-          git config user.name "StarBoy-Bot"
-          git config user.email "bot@users.noreply.github.com"
-          git add -f tg_offset.txt approved_ready.json pending_batch.json || true
-          if ! git diff --staged --quiet; then
-            git commit -m "chore: update approval log & tg offset"
-            git pull --rebase origin "${GITHUB_REF_NAME}"
-            git push
-          fi
+     run: |
+       git config user.name "StarBoy-Bot"
+       git config user.email "bot@users.noreply.github.com"
+       for f in tg_offset.txt approved_ready.json pending_batch.json; do
+         if [ -f "$f" ]; then
+           git add -f "$f"
+         fi
+       done
+       if ! git diff --staged --quiet; then
+         git commit -m "chore: update approval log & tg offset"
+         git pull --rebase origin "${GITHUB_REF_NAME}"
+         git push
+       fi
