@@ -270,6 +270,18 @@ def run_once():
 
     resp = requests.get(f"{BASE_URL}/getUpdates", params=params, timeout=20)
     data = safe_json(resp)
+
+    if not data.get("ok") and data.get("error_code") == 409:
+        print("🧹 Active webhook detected—deleting webhook and retrying...")
+        del_resp = requests.post(
+            f"{BASE_URL}/deleteWebhook",
+            json={"drop_pending_updates": False},
+            timeout=15,
+        )
+        print(f"🧹 deleteWebhook response: {del_resp.text[:160]}")
+        resp = requests.get(f"{BASE_URL}/getUpdates", params=params, timeout=20)
+        data = safe_json(resp)
+
     if not data.get("ok"):
         print(f"❌ Telegram getUpdates error: {resp.text[:200]}")
         return
