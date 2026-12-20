@@ -7,7 +7,7 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = str(os.getenv("TELEGRAM_CHAT_ID", "")).strip()
 IG_USER_ID = os.getenv("IG_USER_ID", "").strip()
 IG_ACCESS_TOKEN = os.getenv("IG_ACCESS_TOKEN", "").strip()
-GITHUB_REPOSITORY = os.getenv("GITHUB_REPOSITORY", "nishanthselvakumar1302/starboy-bot").strip()
+GITHUB_REPOSITORY = os.getenv("GITHUB_REPOSITORY", "nishanthselvakumar1302/StarBoy-bot-").strip()
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main").strip()
 
 QUEUE_FILE = "pending_batch.json"
@@ -45,30 +45,46 @@ def save_offset(offset):
         f.write(str(offset))
 
 
+def safe_json(resp):
+    try:
+        return resp.json()
+    except Exception:
+        return {}
+
+
 def answer_callback(callback_id, text):
-    requests.post(
-        f"{BASE_URL}/answerCallbackQuery",
-        json={"callback_query_id": callback_id, "text": text[:190], "show_alert": True},
-        timeout=10,
-    )
+    try:
+        requests.post(
+            f"{BASE_URL}/answerCallbackQuery",
+            json={"callback_query_id": callback_id, "text": text[:190], "show_alert": True},
+            timeout=10,
+        )
+    except Exception as exc:
+        print(f"⚠️ answerCallbackQuery failed: {exc}")
 
 
 def clear_inline_buttons(chat_id, message_id):
     if not message_id:
         return
-    requests.post(
-        f"{BASE_URL}/editMessageReplyMarkup",
-        json={"chat_id": chat_id, "message_id": message_id, "reply_markup": {"inline_keyboard": []}},
-        timeout=10,
-    )
+    try:
+        requests.post(
+            f"{BASE_URL}/editMessageReplyMarkup",
+            json={"chat_id": chat_id, "message_id": message_id, "reply_markup": {"inline_keyboard": []}},
+            timeout=10,
+        )
+    except Exception as exc:
+        print(f"⚠️ editMessageReplyMarkup failed: {exc}")
 
 
 def send_message(chat_id, text):
-    requests.post(
-        f"{BASE_URL}/sendMessage",
-        json={"chat_id": chat_id, "text": text, "disable_web_page_preview": True},
-        timeout=15,
-    )
+    try:
+        requests.post(
+            f"{BASE_URL}/sendMessage",
+            json={"chat_id": chat_id, "text": text, "disable_web_page_preview": True},
+            timeout=15,
+        )
+    except Exception as exc:
+        print(f"⚠️ sendMessage failed: {exc}")
 
 
 def resolve_image_url(draft):
@@ -80,13 +96,6 @@ def resolve_image_url(draft):
     return ""
 
 
-def safe_json(resp):
-    try:
-        return resp.json()
-    except Exception:
-        return {}
-
-
 def publish_to_instagram(image_url, caption):
     """Official 3-step Meta Instagram Graph API publishing flow (JPEG required)."""
     if not (IG_USER_ID and IG_ACCESS_TOKEN):
@@ -96,6 +105,7 @@ def publish_to_instagram(image_url, caption):
     if image_url.lower().endswith(".png"):
         return False, "Instagram API requires JPEG (.jpg), not .png."
 
+    print(f"📤 Publishing image URL: {image_url}")
     base = f"https://graph.instagram.com/{IG_USER_ID}"
 
     # Step 1: Create media container
@@ -110,8 +120,9 @@ def publish_to_instagram(image_url, caption):
     )
     j1 = safe_json(r1)
     if r1.status_code != 200 or "id" not in j1:
-        return False, f"Container error ({r1.status_code}): {r1.text[:220]}"
+        return False, f"Container error ({r1.status_code}): {r1.text[:250]}"
     container_id = j1["id"]
+    print(f"📦 Container created: {container_id}")
 
     # Step 2: Poll until container is FINISHED
     for _ in range(12):
@@ -122,6 +133,7 @@ def publish_to_instagram(image_url, caption):
             timeout=15,
         )
         status = safe_json(r2).get("status_code")
+        print(f"⏳ Container status: {status}")
         if status == "FINISHED":
             break
         if status in ("ERROR", "EXPIRED"):
@@ -136,7 +148,7 @@ def publish_to_instagram(image_url, caption):
     j3 = safe_json(r3)
     if r3.status_code == 200 and "id" in j3:
         return True, j3["id"]
-    return False, f"Publish error ({r3.status_code}): {r3.text[:220]}"
+    return False, f"Publish error ({r3.status_code}): {r3.text[:250]}"
 
 
 def find_draft(batch, idx):
@@ -245,7 +257,7 @@ def handle_text_command(message):
 
 def run_once():
     if not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID):
-        print("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID.")
+        print("❌ Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID.")
         return
 
     offset = load_offset()
@@ -259,10 +271,13 @@ def run_once():
     resp = requests.get(f"{BASE_URL}/getUpdates", params=params, timeout=20)
     data = safe_json(resp)
     if not data.get("ok"):
-        print(f"Telegram getUpdates error: {resp.text[:200]}")
+        print(f"❌ Telegram getUpdates error: {resp.text[:200]}")
         return
 
-    for update in data.get("result", []):
+    updates = data.get("result", [])
+    print(f"📬 Fetched {len(updates)} Telegram update(s).")
+
+    for update in updates:
         offset = update["update_id"] + 1
         save_offset(offset)
 
