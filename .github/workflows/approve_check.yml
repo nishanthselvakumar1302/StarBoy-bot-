@@ -1,0 +1,45 @@
+name: STAR BOY Approve & Post
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'  # Checks Telegram every 5 minutes
+  workflow_dispatch:       # Lets you test immediately from Actions tab
+
+permissions:
+  contents: write
+
+jobs:
+  approve-and-post:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Run Approve Listener
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_BRANCH: ${{ github.ref_name }}
+        run: python approve_listener.py
+
+      - name: Commit updated offset & approved log
+        run: |
+          git config user.name "StarBoy-Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -f tg_offset.txt approved_ready.json pending_batch.json || true
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update approval log & tg offset"
+            git pull --rebase origin "${GITHUB_REF_NAME}"
+            git push
+          fi
