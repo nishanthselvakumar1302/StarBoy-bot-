@@ -1,3 +1,4 @@
+import ast
 import json
 import os
 import time
@@ -5,11 +6,12 @@ import requests
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = str(os.getenv("TELEGRAM_CHAT_ID", "")).strip()
-IG_USER_ID = os.getenv("IG_USER_ID", "").strip()
-IG_ACCESS_TOKEN = os.getenv("IG_ACCESS_TOKEN", "").strip()
+IG_USER_ID = os.getenv("IG_USER_ID", "").strip().strip('"').strip("'")
+IG_ACCESS_TOKEN = "".join(os.getenv("IG_ACCESS_TOKEN", "").split()).strip('"').strip("'")
 GITHUB_REPOSITORY = os.getenv("GITHUB_REPOSITORY", "nishanthselvakumar1302/StarBoy-bot-").strip()
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main").strip()
 
+GRAPH_VERSION = "v27.0"
 QUEUE_FILE = "pending_batch.json"
 APPROVED_FILE = "approved_ready.json"
 OFFSET_FILE = "tg_offset.txt"
@@ -50,6 +52,21 @@ def safe_json(resp):
         return resp.json()
     except Exception:
         return {}
+
+
+def format_hashtags(raw):
+    """Converts list or stringified Python list like \"['#Tag1', '#Tag2']\" into clean hashtags."""
+    if isinstance(raw, list):
+        return " ".join(str(x).strip() for x in raw if str(x).strip())
+    text = str(raw or "").strip()
+    if text.startswith("[") and text.endswith("]"):
+        try:
+            parsed = ast.literal_eval(text)
+            if isinstance(parsed, list):
+                return " ".join(str(x).strip() for x in parsed if str(x).strip())
+        except Exception:
+            pass
+    return text
 
 
 def answer_callback(callback_id, text):
@@ -96,6 +113,13 @@ def resolve_image_url(draft):
     return ""
 
 
+def get_graph_host(token):
+    # EAA... tokens belong to graph.facebook.com; IG... tokens belong to graph.instagram.com
+    if token.startswith("EAA"):
+        return f"https://graph.facebook.com/{GRAPH_VERSION}"
+    return f"https://graph.instagram.com/{GRAPH_VERSION}"
+
+
 def publish_to_instagram(image_url, caption):
     """Official 3-step Meta Instagram Graph API publishing flow (JPEG required)."""
     if not (IG_USER_ID and IG_ACCESS_TOKEN):
@@ -105,16 +129,17 @@ def publish_to_instagram(image_url, caption):
     if image_url.lower().endswith(".png"):
         return False, "Instagram API requires JPEG (.jpg), not .png."
 
+    host = get_graph_host(IG_ACCESS_TOKEN)
+    print(f"🔑 Token check: prefix='{IG_ACCESS_TOKEN[:4]}', length={len(IG_ACCESS_TOKEN)}, host={host}")
     print(f"📤 Publishing image URL: {image_url}")
-    base = f"https://graph.instagram.com/{IG_USER_ID}"
 
     # Step 1: Create media container
     r1 = requests.post(
-        f"{base}/media",
-        data={
+        f"{host}/{IG_USER_ID}/media",
+        params={"access_token": IG_ACCESS_TOKEN},
+        json={
             "image_url": image_url,
             "caption": caption[:2200],
-            "access_token": IG_ACCESS_TOKEN,
         },
         timeout=30,
     )
@@ -128,7 +153,7 @@ def publish_to_instagram(image_url, caption):
     for _ in range(12):
         time.sleep(2)
         r2 = requests.get(
-            f"https://graph.instagram.com/{container_id}",
+            f"{host}/{container_id}",
             params={"fields": "status_code", "access_token": IG_ACCESS_TOKEN},
             timeout=15,
         )
@@ -141,8 +166,9 @@ def publish_to_instagram(image_url, caption):
 
     # Step 3: Publish container
     r3 = requests.post(
-        f"{base}/media_publish",
-        data={"creation_id": container_id, "access_token": IG_ACCESS_TOKEN},
+        f"{host}/{IG_USER_ID}/media_publish",
+        params={"access_token": IG_ACCESS_TOKEN},
+        json={"creation_id": container_id},
         timeout=30,
     )
     j3 = safe_json(r3)
@@ -188,7 +214,8 @@ def handle_callback(callback_query):
             answer_callback(cb_id, f"ℹ️ Draft #{idx} was already published.")
             return
 
-        caption_full = f"{draft.get('caption', '')}\n\n{draft.get('hashtags', '')}".strip()
+        clean_tags = format_hashtags(draft.get("hashtags", ""))
+        caption_full = f"{draft.get('caption', '').strip()}\n\n{clean_tags}".strip()
         image_url = resolve_image_url(draft)
 
         ok, info = publish_to_instagram(image_url, caption_full)
