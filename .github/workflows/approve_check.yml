@@ -3,7 +3,7 @@ name: STAR BOY Approve & Post
 on:
   schedule:
     - cron: '*/5 * * * *'  # Checks Telegram every 5 minutes
-  workflow_dispatch:       # Lets you test immediately from Actions tab
+  workflow_dispatch:       # Manual trigger from Actions tab
 
 permissions:
   contents: write
@@ -23,7 +23,7 @@ jobs:
       - name: Install dependencies
         run: pip install requests
 
-      - name: Run telegram_listener.py
+      - name: Run Telegram Approve Listener
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -31,7 +31,7 @@ jobs:
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_BRANCH: ${{ github.ref_name }}
-        run: python approve_listener.py
+        run: python telegram_listener.py
 
       - name: Commit updated offset & approved log
         run: |
