@@ -1,11 +1,5 @@
 {
   "urls": [
-    "https://www.thehindu.com/news/national/tamil-nadu/announce-special-scheme-to-improve-tn-government-run-schools-anbumani/article71879684.ece",
-    "https://timesofindia.indiatimes.com/city/hyderabad/telangana-cong-mps-urge-ed-probe-into-oasis-fertility-finances/articleshow/137142540.cms",
-    "https://www.cinemaexpress.com/tamil/features/2026/Dec/31/ce-year-in-review-2026-a-mercurial-journey-through-metamorphosing-music",
-    "https://www.cinemaexpress.com/tamil/news/2026/Dec/30/from-dharman-to-sandiyar-15-anticipated-tamil-films-of-2027",
-    "https://www.thehindu.com/news/national/tamil-nadu/over-2500-police-deployed-for-new-year-celebrations-in-vellore-nearby-districts/article71876553.ece",
-    "https://timesofindia.indiatimes.com/city/hyderabad/why-link-religion-with-telanganas-political-history-bjp-asks-cm-revanth-reddy/articleshow/136981213.cms",
     "https://timesofindia.indiatimes.com/sports/cricket/news/smriti-mandhana-and-shafali-verma-run-riot-with-255-run-stand-as-india-women-post-highest-odi-total-against-south-africa/articleshow/136957185.cms",
     "https://www.cinemaexpress.com/malayalam/news/2026/Dec/31/ashiq-usman-pens-heartfelt-note-as-he-wraps-up-2026-with-mollywood-times-and-athimanoharam",
     "https://www.thehindu.com/news/national/tamil-nadu/sastra-to-offer-online-bba-degree-to-shriram-finance-employees/article71848908.ece",
@@ -499,15 +493,15 @@
     "https://www.dtnext.in/news/tamilnadu/madurai-central-prison-riots-26-inmates-shifted-to-other-prisons-normalcy-returns-says-dgp",
     "https://www.cricinfo.com/ci/content/story/1570064.html?ex_cid=OTC-RSS",
     "https://www.aljazeera.com/news/2027/1/2/colombias-president-says-strike-on-drug-trafficking-group-kills-31?traffic_source=rss",
-    "https://www.aljazeera.com/news/2027/1/2/lebanon-president-warns-country-cannot-be-drawn-into-new?traffic_source=rss"
+    "https://www.aljazeera.com/news/2027/1/2/lebanon-president-warns-country-cannot-be-drawn-into-new?traffic_source=rss",
+    "https://www.cinemaexpress.com/tamil/news/2027/Jan/02/shruti-haasan-credits-10-years-of-mma-training-for-mental-well-being-fitness",
+    "https://timesofindia.indiatimes.com/entertainment/tamil/movies/news/jai-bhim-duo-suriya-and-tj-gnanavels-next-gets-an-interesting-title-intriguing-glimpse-steals-the-show/articleshow/137244416.cms",
+    "https://timesofindia.indiatimes.com/entertainment/tamil/movies/news/i-have-done-many-films-but-ramkumar-recalls-what-mamitha-baiju-told-him-after-watching-irandu-vaanam/articleshow/137242306.cms",
+    "https://www.newindianexpress.com/states/tamil-nadu/2027/Jan/02/inmate-torture-court-in-vellore-turns-down-final-cb-cid-report",
+    "https://www.dtnext.in/news/tamilnadu/anbumani-urges-tn-to-move-sc-against-centres-nod-for-mekedatu-survey",
+    "https://timesofindia.indiatimes.com/city/chennai/a-tamil-trader-left-his-name-in-egypts-royal-tombs-now-tn-will-trace-its-lost-ports/articleshow/137244228.cms"
   ],
   "titles": [
-    "Telangana gets ₹1,612 cr AgriStack incentives, saves ₹1,400 cr on paddy: Tummala",
-    "Missing boy untraced for 9 days, villagers turn to prayers",
-    "Punjab end long wait for senior women’s national hockey crown",
-    "'Not a finisher!': Abhishek Nayar reveals KKR's specific plan for Nehal Wadhera",
-    "Gurnoor Brar makes T20I debut as India opt to bat against Sri Lanka in 3rd T20I",
-    "World Rapid C'ship: Arjuni, Pragg share lead; Humpy makes remarkable comeback",
     "'Don't know what I was thinking': Jaiswal opens up on 'slow' jibe at Starc",
     "Sydney Sixers fielder suffers facial fracture after collision, set to undergo surgery",
     "Playing with broken finger, 'tough as teak' Carey lauded for taking stunning catch",
@@ -1001,7 +995,13 @@
     "Madurai prison riots: 26 inmates shifted, normalcy restored, says DGP; activists call for reforms",
     "Rohit's 300th ODI to kick off Zimbabwe's historic tour of India",
     "Colombia’s president says strike on drug trafficking group kills 31",
-    "Lebanon president warns country cannot be drawn into new ‘confrontation’"
+    "Lebanon president warns country cannot be drawn into new ‘confrontation’",
+    "Shruti Haasan credits 10 years of MMA training for mental well-being, fitness",
+    "'Jai Bhim' duo Suriya and TJ Gnanavel's next gets an interesting title",
+    "Ramkumar recalls what Mamitha Baiju told him after watching 'Irandu Vaanam'",
+    "Inmate torture: Court in Vellore turns down final CB-CID report",
+    "Anbumani urges TN to move SC against Centre's nod for Mekedatu survey",
+    "A Tamil trader left his name in Egypt’s royal tombs. Now TN will trace its lost ports"
   ],
   "research_urls": [
     "https://thehindu.com/entertainment/movies/audience-um-aavudaiyappanum-r-parthiban-oththa-seruppu-size-7-iravin-nizhal/article71879607.ece",
@@ -1112,7 +1112,13 @@
     "70e9cc5d585850e1",
     "2e6a46564d4deeaa",
     "12e2e3e5e6ede555",
-    "abe3636febe3cb9b"
+    "abe3636febe3cb9b",
+    "a5a5a5a565646a59",
+    "8eccece8f0fdbfef",
+    "b3b1bdb8f999e969",
+    "4151d1d3dbd319c9",
+    "1b1783278586e624",
+    "7377cc9894b1b3b3"
   ],
   "studio": {
     "MEMES": "2027-01-02",
