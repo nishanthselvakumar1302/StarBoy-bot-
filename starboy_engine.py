@@ -1528,7 +1528,7 @@ def send_telegram_card(index: int, draft: dict[str, Any]) -> bool:
     reply_markup = {
         "inline_keyboard": [
             [
-                {"text": f"✅ Approve #{index}", "callback_data": f"approve_{index}"},
+                {"text": f"✅ Approve for MUSE #{index}", "callback_data": f"approve_{index}"},
                 {"text": f"❌ Reject #{index}", "callback_data": f"reject_{index}"},
             ]
         ]
@@ -1773,7 +1773,7 @@ def recap(records, engines):
     lines = ["STAR BOY • Editor’s Top " + str(len(picks)) if picks else "STAR BOY • Manual review"]
     lines.extend(f"{d['editor_rank']}. #{d['index']} [{d['tag']}] {d['headline']}" for d in picks)
     lines += ["", " • ".join(f"{e.label} {counts[e.key]}/{e.limit}" for e in engines),
-              "Review the original cards before approving. Scores are estimates."]
+              "Review the sources before approving. Approve saves the caption here for manual posting in MUSE."]
     return "\n".join(lines)
 
 

@@ -41,7 +41,7 @@ jobs:
         run: pip install feedparser requests pillow tavily-python
 
       - name: Check quotas, filtering, morning delivery and recovery
-        run: python -m unittest -q test_starboy_v4
+        run: python -m unittest -q test_starboy_v4 test_telegram_review
 
       - name: Run STAR BOY Engine
         id: engine
@@ -55,7 +55,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_BRANCH: ${{ github.ref_name }}
-        run: python starboy_engine.py
+        run: python run_batch.py
 
       - name: Downloadable preview
         if: inputs.preview
@@ -77,3 +77,10 @@ jobs:
             git pull --rebase origin "${GITHUB_REF_NAME}"
             git push
           fi
+
+      - name: Live Telegram review for 15 minutes
+        if: always() && steps.engine.outputs.review == 'true' && !inputs.preview && !cancelled()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python telegram_listener.py --seconds 900

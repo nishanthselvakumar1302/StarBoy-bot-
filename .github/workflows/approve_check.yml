@@ -1,53 +1,50 @@
-name: STAR BOY Approve & Post
+name: STAR BOY • Telegram review only
 
 on:
   schedule:
-    - cron: '*/5 * * * *'  # Checks Telegram every 5 minutes
-  workflow_dispatch:       # Manual trigger from Actions tab
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      live:
+        description: Listen for approvals for 15 minutes
+        type: boolean
+        default: true
 
 permissions:
-  contents: write
+  contents: read
+  actions: read
 
 concurrency:
   group: starboy-approve
   cancel-in-progress: false
 
 jobs:
-  approve-and-post:
+  review:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Leave polling to the batch job while it is running
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/starboy.yml/runs?status=in_progress" --jq '.total_count')
+          echo "active=$count" >> "$GITHUB_OUTPUT"
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.active == '0'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        if: steps.check.outputs.active == '0'
         with:
           python-version: '3.12'
-
-      - name: Install dependencies
-        run: pip install requests
-
-      - name: Run Telegram Approve Listener
+      - name: Review Telegram taps
+        if: steps.check.outputs.active == '0'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          IG_USER_ID: ${{ secrets.IG_USER_ID }}
-          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_BRANCH: ${{ github.ref_name }}
-        run: python telegram_listener.py
-
-      - name: Commit updated offset & approved log
+          LIVE_SECONDS: ${{ inputs.live && '900' || '0' }}
         run: |
-          git config user.name "StarBoy-Bot"
-          git config user.email "bot@users.noreply.github.com"
-          for f in tg_offset.txt approved_ready.json pending_batch.json; do
-            if [ -f "$f" ]; then
-              git add -f "$f"
-            fi
-          done
-          if ! git diff --staged --quiet; then
-            git commit -m "chore: update approval log & tg offset"
-            git pull --rebase origin "${GITHUB_REF_NAME}"
-            git push
-          fi
+          python -m pip install requests
+          python telegram_listener.py --seconds "$LIVE_SECONDS"
