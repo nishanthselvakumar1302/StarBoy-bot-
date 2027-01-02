@@ -1,8 +1,5 @@
 {
   "urls": [
-    "https://www.cinemaexpress.com/english/news/2026/Dec/31/woody-allen-calls-claim-that-he-married-his-daughter-brainless-smear-2",
-    "https://www.cinemaexpress.com/hindi/news/2026/Dec/30/padmini-kolhapure-gives-eetha-five-stars-says-niece-shraddha-kapoor-has-taken-her-pride-to-another-level",
-    "https://www.cinemaexpress.com/malayalam/news/2026/Dec/31/many-many-happy-returns-on-ott-heres-when-kalidas-jayarams-film-will-release",
     "https://www.thehindu.com/news/cities/chennai/street-musicians-take-centre-stage-at-gccs-awesome-weekend/article71835899.ece",
     "https://timesofindia.indiatimes.com/sports/hockey/top-stories/at-21-assam-hockey-captain-faces-heartbreaking-choice-sport-or-survival/articleshow/137207406.cms",
     "https://timesofindia.indiatimes.com/sports/cricket/news/why-is-december-26-called-boxing-day-history-origin-and-two-big-test-matches-scheduled-for-2026/articleshow/137043918.cms",
@@ -499,12 +496,12 @@
     "https://www.thehindu.com/news/cities/Madurai/residents-of-tnuhdb-tenements-at-ayyanadaippu-village-in-thoothukudi-reel-under-lack-of-basic-amenities/article71880745.ece",
     "https://www.thehindu.com/news/cities/Madurai/special-prayers-mark-new-year-celebrations-across-thoothukudi-and-kanniyakumari/article71880379.ece",
     "https://www.thehindu.com/news/cities/Tiruchirapalli/tiruchi-corporation-intensifies-round-the-clock-drive-to-impound-stray-cattle/article71880468.ece",
-    "https://www.thehindu.com/news/cities/Madurai/madurai-residents-ring-in-the-new-year/article71877268.ece"
+    "https://www.thehindu.com/news/cities/Madurai/madurai-residents-ring-in-the-new-year/article71877268.ece",
+    "https://www.cinemaexpress.com/tamil/news/2027/Jan/01/first-look-at-revathy-starrer-life-unveiled",
+    "https://www.cinemaexpress.com/tamil/news/2027/Jan/01/rajinikanth-rings-in-2027-greeting-fans-outside-his-residence",
+    "https://www.cinemaexpress.com/tamil/news/2027/Jan/01/wamiqa-gabbi-on-her-dc-character-chandra-did-not-fall-in-love-with-devadas"
   ],
   "titles": [
-    "Pondicherry University to launch five online degrees in January 2027",
-    "Jagga Reddy Slams BJP for ‘Insulting’ Rahul Gandhi, Misusing Religion for Politics",
-    "First song from Sai Durgha Tej's Sambarala Yeti Gattu out",
     "Tovino Thomas shares a major update on Lokah Chapter 2",
     "Salman Khan Films share tribute video on actor’s birthday; clip features look from Monster",
     "Ramya Nambeesan shares heartfelt note on Athimanoharam: 'Mohanlal is an emotion!'",
@@ -1001,7 +998,10 @@
     "Residents of TNUHDB tenements at Ayyanadaippu village in Thoothukudi reel under lack of basic amenities",
     "Special prayers mark New Year celebrations across Thoothukudi and Kanniyakumari",
     "Tiruchi Corporation intensifies round-the-clock drive to impound stray cattle",
-    "Madurai rings in the New Year in style"
+    "Madurai rings in the New Year in style",
+    "First look at Revathy-starrer Life unveiled",
+    "Rajinikanth rings in 2027 greeting fans outside his residence",
+    "Wamiqa Gabbi on her DC character: 'Chandra did not fall in love with Devadas'"
   ],
   "research_urls": [
     "https://thehindu.com/entertainment/movies/audience-um-aavudaiyappanum-r-parthiban-oththa-seruppu-size-7-iravin-nizhal/article71879607.ece",
@@ -1058,7 +1058,10 @@
     "b49ea6beb29e9e9c",
     "e3f1e4f3c7cf6c68",
     "4d392d2caee4f4f4",
-    "3044ce8e484e0431"
+    "3044ce8e484e0431",
+    "9707232593935692",
+    "12522c29282c0080",
+    "5d0c3c3839313918"
   ],
   "studio": {
     "MEMES": "2027-01-02",
@@ -1075,5 +1078,6 @@
       "The match through the eyes of the TV remote"
     ],
     "REELS": "2027-01-02"
-  }
+  },
+  "trending_films": {}
 }
