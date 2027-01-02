@@ -909,7 +909,7 @@ For cinema: title/cast/release/major verified milestone, watchlist, or interesti
 For Tamil Nadu news: explain what happened and why it matters. Politics is neutral reporting; distinguish claims from established facts, do not campaign or manufacture reactions.
 For sports: results/records/squad changes with specific evidence, not generic speculation.
 For Chennai life: give a practical local detail only if supported. Only create a factual news card. No memes or video concepts.
-Headline: plain clear ENGLISH 5–13 words, max 76 chars. Use concrete quantities only if supplied. No source headline copying, emojis, misleading viral claims, or clickbait.
+Headline: 5–12 plain English words, max 76 characters. Lead with the film, place or person, then use an active verb and one specific development. Identify the platform or date when available for OTT, and include the currency, period and territory for box office if supplied. Preserve attribution, proposals, uncertainty and denials. Never add hype, an exclusive label or urgency. Use concrete quantities only if supplied. No source headline copying, emojis, misleading viral claims, or clickbait.
 Summary: 1–2 short original sentences, 200 chars max. Caption: 1–3 short lines, <=350 chars, natural English or light Tanglish, one distinct audience hook; no stock 'what's your take' filler, no unsupported claims, attribution where appropriate. Hashtags: 3–5 relevant ones.
 Angle: one short explanation of why the audience cares. Format: NEWS_CARD only.
 Do not mark anything verified merely from search snippets, article headlines, search popularity, or multiple possibly syndicated sources. Human verification is required before publication.
@@ -930,6 +930,10 @@ Return JSON keys skip(boolean), headline, summary, caption, hashtags, angle, for
                 print(f"Editorial skip by {model_id}: {item['title'][:85]}")
                 return None
             headline=normalize_text(str(parsed.get("headline",""))).upper()
+            headline=clean_headline(headline)
+            if not supported_headline(headline,item):
+                print("Keeping source wording to protect figures or attribution.")
+                return None
             summary=normalize_text(str(parsed.get("summary","")))
             caption=str(parsed.get("caption","")).strip()
             if not headline or len(headline)>76 or len(headline.split())<4 or len(summary)>220 or not summary or not caption or len(caption)>400: continue
@@ -1025,77 +1029,122 @@ def build_card_canvas(verified_img: Image.Image) -> tuple[Image.Image, int, int,
     canvas.alpha_composite(fg, (0, 0))
     return canvas, card_w, card_h, fg_h
 
-def wrap_centered_lines(
-    draw: ImageDraw.ImageDraw,
-    text: str,
-    font: ImageFont.ImageFont,
-    max_width: int,
-    max_lines: int = 4,
-) -> list[str]:
-    words = text.split()
-    if not words:
-        return []
-    lines: list[str] = []
-    current = words[0]
-    for word in words[1:]:
-        candidate = f"{current} {word}"
-        bbox = draw.textbbox((0, 0), candidate, font=font)
-        if (bbox[2] - bbox[0]) <= max_width:
-            current = candidate
-        else:
-            lines.append(current)
-            current = word
-    lines.append(current)
+# Section colours remain readable against the dark lower panel.
+PALETTE = {
+    "TAMIL CINEMA": "#FFCB62", "FIRST LOOK": "#FFCB62",
+    "BOX OFFICE": "#92E9AA", "OTT WATCH": "#C4A2FF",
+    "CHENNAI": "#78C6FF", "TAMIL NADU": "#5EE2D4",
+    "PUBLIC ALERT": "#FF7474", "ANNOUNCEMENT": "#F6F6F6",
+}
+BOX_TERMS = ("box office","bo day","crore club","worldwide gross","box-office")
+STREAM_TERMS = ("ott","netflix","prime video","jiohotstar","streaming","zee5","sony liv","aha tamil")
+AMOUNT = re.compile(r"(?<!\w)(?:(?:₹|RS\.?|INR)\s*)?\d[\d,]*(?:\.\d+)?\s*(?:CRORES?|CR|LAKHS?|MILLION|BILLION)\b",re.I)
 
-    if len(lines) > max_lines:
-        lines = lines[:max_lines]
-        if not lines[-1].endswith("..."):
-            lines[-1] = lines[-1].rsplit(" ", 1)[0] + "..."
-    return lines
+def section(it):
+    title=it["title"]
+    if it["category"]=="KOLLYWOOD_VIRAL":
+        if matches(title,BOX_TERMS): return "BOX OFFICE"
+        if matches(title,STREAM_TERMS): return "OTT WATCH"
+        if matches(title,("first look","first-look")): return "FIRST LOOK"
+        if matches(title,("official announcement","officially announces","officially announced")): return "ANNOUNCEMENT"
+        return "TAMIL CINEMA"
+    if matches(title,("red alert","orange alert","flood warning","cyclone warning","weather warning","heavy rain alert")):
+        return "PUBLIC ALERT"
+    if it["category"]=="CHENNAI_LIFE" or matches(title,("chennai","cmrl","tambaram","avadi")):
+        return "CHENNAI"
+    return "TAMIL NADU"
 
 
-def render_news_card(
-    run_stamp: str,
-    index: int,
-    headline: str,
-    verified_img: Image.Image,
-) -> str:
+def clean_headline(text):
+    text=normalize_text(text)
+    text=re.sub(r"^(?:(?:watch|read|photos|video|latest news|breaking news)\s*[:|–-]\s*)+", "", text, flags=re.I)
+    text=re.sub(r"\s+\|\s+(?:Tamil Cinema News|Chennai News|Tamil Nadu News|Entertainment News)$","",text,flags=re.I)
+    text=re.sub(r"(?i)^(.+?) now streaming on OTT: where to watch (.+?) online$",r"\1 is now streaming on OTT",text)
+    text=re.sub(r"\bBO day\b","Box office day",text)
+    text=re.sub(r"\bRs\.?\s*(?=\d)", "₹",text,flags=re.I)
+    return text.rstrip(" .").upper()
+
+
+def supported_headline(headline, item):
+    # Screen for invented figures or lost qualifications. Human review is still required.
+    evidence=item["title"]+" "+item.get("body","")[:1800]
+    def figures(t):
+        return set(re.findall(r"\d+(?:\.\d+)?",re.sub(r"(?<=\d),(?=\d)","",t)))
+    if not figures(headline)<=figures(evidence): return False
+    for terms in (("may","might","could","expected","likely","plans","proposes","proposed","set to","in talks"),
+                  ("denies","denied","no","not","never","won't","rules out"),
+                  ("claims","claim","says","according to","warns","warn","alleges","seeks","requests","urges")):
+        if matches(item["title"],terms) and not matches(headline,terms): return False
+    if matches(headline,("exclusive","breaking","confirmed","official","record-breaking")):
+        if any(matches(headline,(k,)) and not matches(item["title"],(k,)) for k in ("exclusive","breaking","confirmed","official","record-breaking")):
+            return False
+    if section(item)=="BOX OFFICE":
+        amounts=lambda text: {re.sub(r"\s+","",m.group()) for m in AMOUNT.finditer(clean_headline(text))}
+        if not amounts(headline)<=amounts(evidence): return False
+    return True
+
+
+def balanced_lines(draw, text):
+    # Balance line widths and keep a value with its unit.
+    text=re.sub(r"\s+[–—-]\s+", " –~",text)
+    words = AMOUNT.sub(lambda m:m.group().replace(" ","~"),text).split()
+    words = [word.replace("~"," ") for word in words]
+    for size in range(62,25,-2):
+        font=load_font(size,True)
+        widths=[draw.textlength(w,font=font) for w in words]
+        gap=draw.textlength(" ",font=font)
+        if max(widths,default=0)>958: continue
+        best={0:(0,[])}
+        for end in range(1,len(words)+1):
+            width=-gap
+            for start in range(end-1,-1,-1):
+                width+=widths[start]+gap
+                if width>958:break
+                if start not in best:continue
+                cost,lines=best[start]
+                cost+=(958-width)**2
+                if words[start].startswith("– "):
+                    cost+=65000
+                if words[end-1] in ("A","THE","IN","TO","FOR","OF","WITH","AND","AT"):
+                    cost+=40000
+                if end not in best or cost<best[end][0]:
+                    best[end]=(cost,lines+[" ".join(words[start:end])])
+        lines=best.get(len(words),(0,[]))[1]
+        if lines and len(lines)<=4 and len(lines)*(size+10)<=300 and all(draw.textlength(line,font=font)<=964 for line in lines):
+            return font,lines,size+10
+    return None
+
+
+def render_news_card(run_stamp,index,headline,verified_img,style="TAMIL CINEMA"):
     folder="preview_cards" if DRY_RUN else OUTPUT_DIR
     os.makedirs(folder, exist_ok=True)
-
-    base, card_w, card_h, photo_bottom_y = build_card_canvas(verified_img)
-    overlay = Image.new("RGBA", (card_w, card_h), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-
-    headline_clean = headline.upper()
-    for size in range(54, 25, -2):
-        headline_font = load_font(size, bold=True)
-        lines = wrap_centered_lines(draw, headline_clean, headline_font, card_w-110, max_lines=60)
-        if len(lines) <= 4 and all(draw.textlength(line, font=headline_font) <= card_w-110 for line in lines):
-            break
-    line_height = size + 12
-    sb_y = 608 + (472 - len(lines)*line_height - 52)//2
-    text_start_y = sb_y + 52
-
-    # Clean "——— SB ———" Pubity brand divider
-    sb_font = load_font(28, bold=True)
-    sb_text = "SB"
-    sb_box = draw.textbbox((0, 0), sb_text, font=sb_font)
-    sb_w = sb_box[2] - sb_box[0]
-    cx = card_w // 2
-    draw.text((cx - sb_w // 2, sb_y - 14), sb_text, font=sb_font, fill=(255, 255, 255, 255))
-    draw.line([(cx - 210, sb_y + 2), (cx - sb_w // 2 - 20, sb_y + 2)], fill=(255, 255, 255, 215), width=3)
-    draw.line([(cx + sb_w // 2 + 20, sb_y + 2), (cx + 210, sb_y + 2)], fill=(255, 255, 255, 215), width=3)
-
-    # Centered bold white uppercase headline with subtle drop shadow
-    y_cursor = text_start_y
-    for line in lines:
-        lb = draw.textbbox((0, 0), line, font=headline_font)
-        lw = lb[2] - lb[0]
-        x = (card_w - lw) // 2
-        draw.text((x + 2, y_cursor + 3), line, font=headline_font, fill=(0, 0, 0, 195))
-        draw.text((x, y_cursor), line, font=headline_font, fill=(255, 255, 255, 255))
-        y_cursor += line_height
+    base, card_w, card_h, _ = build_card_canvas(verified_img)
+    overlay=Image.new("RGBA",base.size,(0,0,0,0))
+    draw=ImageDraw.Draw(overlay)
+    colour=PALETTE[style]
+    layout=balanced_lines(draw,headline.upper())
+    if not layout: return None
+    font,lines,step=layout
+    # SB badge and section name share a baseline between two fine rules.
+    label_font=load_font(26,True)
+    label=" ".join(style)
+    label_w=draw.textlength(label,font=label_font)
+    left=round((1080-label_w-90)/2)
+    y=round(817-(len(lines)*step+70)/2)
+    draw.rounded_rectangle((left,y-21,left+64,y+21),radius=7,fill=colour)
+    draw.text((left+32,y),"SB",anchor="mm",font=load_font(27,True),fill="#080A0F")
+    draw.text((left+88,y),label,anchor="lm",font=label_font,fill=colour)
+    for a,b in ((left-143,left-24),(1080-left+24,1080-left+143)):
+        draw.line((a,y,b,y),fill=colour,width=2)
+    for n,line in enumerate(lines):
+        yy=y+54+step/2+n*step
+        x=(1080-draw.textlength(line,font=font))/2
+        draw.text((x,yy),line,font=font,anchor="lm",fill="#FAFBFE")
+        if style=="BOX OFFICE":
+            for m in AMOUNT.finditer(line):
+                dx=draw.textlength(line[:m.start()],font=font)
+                draw.text((x+dx,yy),m.group(),font=font,anchor="lm",fill=colour)
+    draw.line((502,1036,578,1036),fill=colour,width=4)
 
     final_img = Image.alpha_composite(base, overlay).convert("RGB")
     filename = f"starboy_{run_stamp}_card_{index}.jpg"
@@ -1133,6 +1182,9 @@ def photo_for_story(item):
             small = img.convert("L").resize((9,8)).tobytes()
             fingerprint = sum((small[j] > small[j+1]) << (j-j//9)
                               for j in range(72) if j%9 < 8)
+            # Known generic TOI Chennai skyline banner, distributed with different URLs.
+            if (fingerprint ^ 0x07d8cecf8ab2caeb).bit_count() <= 4:
+                continue
             if 4 <= fingerprint.bit_count() <= 60:
                 return img, url, article["url"], fingerprint
     return None
@@ -1157,15 +1209,28 @@ def audience_score(it):
     t=it["title"]
     desk=it["category"]
     age=(datetime.now(timezone.utc)-it["published_dt"]).total_seconds()/3600
-    fan=matches(t, SOUTH_CINEMA+SPORT+CINEMA)
+    kind=section(it)
+    fan=matches(t, SOUTH_CINEMA+SPORT+CINEMA) or kind in ("BOX OFFICE","OTT WATCH","FIRST LOOK")
+    planning=matches(t, STREAM_TERMS+("release date","advance booking","showtimes","screenings","ticket booking"))
+    discussion=matches(t,("joins","trailer","first look","teaser","sequel","comeback","debuts","cast"))
+    surprise=matches(t,("unexpected","surprise","record","breaks","milestone","postponed","cancelled","first ever","overtakes"))
+    it["review_reason"]=(
+        "Public warning • check time and area" if kind=="PUBLIC ALERT" else
+        "Helps fans plan what to watch" if planning else
+        "Fans can compare collections" if kind=="BOX OFFICE" else
+        "A talking point for film fans" if discussion and fan else
+        "Unusual development" if surprise else
+        "Useful for local plans" if matches(t,LIFE) else
+        "Several sources covering this story" if it.get("publisher_count",0)>1 else
+        "Tamil cinema update" if it["category"]=="KOLLYWOOD_VIRAL" else "Local public interest")
     practical=matches(t,LIFE+("deadline","fares","fees","free","timings","jobs","tickets"))
     emotional=matches(t,CULTURE+("wins","victory","reunion","tribute","award","comeback"))
     parts={
         "Tamil relevance":20 if matches(t,LOCAL+SOUTH_CINEMA+("csk","dhoni","tamil")) else
                           16 if desk in ("CHENNAI_LIFE","TAMIL_NADU","KOLLYWOOD_VIRAL") else 7,
-        "Sharing":min(20,5+10*practical+6*fan+5*emotional),
+        "Sharing":min(20,3+11*practical+5*fan+4*emotional+9*planning+6*discussion+5*(kind=="PUBLIC ALERT")),
         "Trend":min(15,round(max(0,it.get("trend_strength",0))*0.75)+3*max(0,it.get("publisher_count",1)-1)),
-        "Curiosity":min(15,5*bool(re.search(r"\d",t))+5*matches(t,IMPACT)+5*matches(t,("first","record","why","how","new","surprise"))),
+        "Curiosity":min(15,5*bool(re.search(r"\d",t))+5*matches(t,IMPACT)+6*surprise+4*discussion+4*planning),
         "Emotion":10 if emotional else 5 if fan else 0,
         "Freshness":10 if age<=3 else 7 if age<=12 else 4 if age<=24 else 1,
         "Visual":10 if it.get("image_candidates") else 5 if it.get("photo_alternates") else 0,
@@ -1180,10 +1245,14 @@ def review_queue(scored):
     for it in scored:
         title=it["title"]
         if matches(title,LOW_SIGNAL) or it.get("blocked"): continue
+        if it["category"]=="TAMIL_NADU" and not matches(title,LOCAL+POLITICS) and not matches(title,LIFE):
+            continue
         strong=has_story_hook(it)
         if not focus(it) or matches(title,("possession of ganja","preventive detention","anticipatory bail")): continue
         relevant=it["category"]=="KOLLYWOOD_VIRAL" or matches(title,LOCAL+LIFE+POLITICS)
-        if strong and it["editorial_score"]>=MIN_EDITORIAL_SCORE:
+        if section(it) in ("OTT WATCH","FIRST LOOK","PUBLIC ALERT","BOX OFFICE") or matches(title,("metro","traffic","bus","school holiday","train","power cut","water supply")):
+            strong=True
+        if strong and it["editorial_score"]>=30 and (it["editorial_score"]>=MIN_EDITORIAL_SCORE or len(it.get("body",""))>=65):
             tiers[0].append(it)
         elif relevant and it["editorial_score"]>=30 and (len(it.get("body",""))>=65 or strong):
             tiers[1].append(it)
@@ -1203,10 +1272,11 @@ def send_telegram_card(index: int, draft: dict[str, Any]) -> bool:
 
     caption = (
         f"📰 NEWS #{index} | [{draft['tag']}] • REVIEW\n\n"
-        f"{draft['summary'][:220]}\n\n"
+        f"Audience fit {draft['audience_score']}/100 (estimate) • {draft['review_reason']}\n\n"
+        f"{draft['summary'][:190]}\n\n"
         f"📝 CAPTION\n{draft['caption'][:475]}\n\n"
         f"{draft['hashtags'][:150]}\n\n"
-        f"Fit estimate {draft['audience_score']}/100 • 🔎 {get_domain(draft['source_url'])[:65]} • Check facts and image rights."
+        f"🔎 {get_domain(draft['source_url'])[:65]} • Check facts and image rights."
     )
     caption = caption.encode("utf-16-le")[:2040].decode("utf-16-le",errors="ignore")
 
@@ -1289,7 +1359,13 @@ def source_card(it):
         "TAMIL_NADU": ("#TamilNadu #TNNews", "What would this mean for your district?"),
         "CHENNAI_LIFE": ("#Chennai #NammaChennai", "What should more people in Chennai know about this?"),
     }[desk]
-    if desk=="KOLLYWOOD_VIRAL" and matches(title,("shows","screenings","movie tickets","film festival")):
+    if section(it)=="OTT WATCH":
+        tags,question="#TamilCinema #OTT","Weekend watchlist-la idha add pannalama?"
+    elif section(it)=="BOX OFFICE":
+        tags,question="#TamilCinema #BoxOffice","Indha collection expected ah?"
+    elif section(it)=="FIRST LOOK":
+        question="First look paathadhum enna thonuchu?"
+    elif desk=="KOLLYWOOD_VIRAL" and matches(title,("shows","screenings","movie tickets","film festival")):
         tags,question="#TamilNadu #MovieNews","Unga show timing change aacha?"
     elif matches(title, ("single-shot","single shot")):
         question = "One actor, one continuous shot. Would you watch it in theatres?"
@@ -1297,7 +1373,7 @@ def source_card(it):
         question = "Who else in your community deserves recognition?"
     elif matches(title, ("metro","bus","train")):
         question = "How would this change your commute?"
-    return {"tag": CATEGORY_TAGS[desk][0], "headline":title.upper(), "summary":summary,
+    return {"tag": CATEGORY_TAGS[desk][0], "headline":clean_headline(title), "summary":summary,
             "caption":title+"\n\n"+question, "hashtags":tags+" #StarBoyNews",
             "angle":"Publisher lead for manual review", "format_hint":"NEWS_CARD",
             "source_draft":True}
@@ -1322,7 +1398,7 @@ def send_empty_status():
 
 
 def main() -> None:
-    print("STAR BOY v3.1 | Tamil cinema and Tamil Nadu news cards only")
+    print("STAR BOY v3.3 | Tamil cinema and Tamil Nadu news cards only")
     if not DRY_RUN and not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID):
         raise SystemExit("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID in Actions secrets")
     if not DRY_RUN:
@@ -1432,14 +1508,19 @@ def main() -> None:
             if INSTAGRAM_HANDLE not in copy:
                 copy += f"\n\nFollow {INSTAGRAM_HANDLE} for Tamil Nadu and cinema updates ⚡"
             editorial["caption"] = copy
-            headline=editorial["headline"]
+            headline=clean_headline(editorial["headline"])
+            if not headline: continue
             if is_similar_title(headline,used_final_titles):continue
             idx=len(batch_records)+1
-            img_path=render_news_card(stamp,idx,headline,img)
+            style=section(item)
+            img_path=render_news_card(stamp,idx,headline,img,style)
+            if not img_path:
+                stats["headline does not fit"]+=1
+                continue
             draft={
                 "source_draft":editorial.get("source_draft",False),
                 "index":idx,"category":LEGACY_CATEGORY.get(desk,desk),"editorial_desk":desk,
-                "verification_status":"REVIEW_REQUIRED","tag":editorial["tag"],
+                "verification_status":"REVIEW_REQUIRED","tag":style,"review_reason":item["review_reason"],
                 "headline":headline,"summary":editorial["summary"],"caption":editorial["caption"],
                 "hashtags":editorial["hashtags"],"source_url":item["url"],
                 "source_refs":item.get("source_refs",[]),"publisher_count":item.get("publisher_count",1),
@@ -1490,6 +1571,7 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
 
 
 
