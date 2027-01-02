@@ -17,6 +17,13 @@ from collections import Counter
 from xml.etree import ElementTree as ET
 import unicodedata
 
+import sys
+import morning_engine as morning
+import cinema_engine as cinema
+import tamilnadu_engine as local
+import sports_engine as sports
+import tech_ai_engine as tech
+import world_engine as world
 import feedparser
 import requests
 from PIL import Image, ImageDraw, ImageFont
@@ -37,8 +44,9 @@ HISTORY_FILE = "history.json"
 PENDING_FILE = "pending_batch.json"
 GITHUB_RAW_BASE = f"https://raw.githubusercontent.com/{GITHUB_REPOSITORY}/{GITHUB_BRANCH}/{OUTPUT_DIR}"
 
-TARGET_BATCH_SIZE = 10  # maximum, not a forced minimum
-MAX_SCRAPES = 96
+ENGINES = (cinema, local, sports, tech, world)
+TARGET_BATCH_SIZE = sum(e.limit for e in ENGINES)
+EXTRA_TAGS = {sports.key: "SPORTS", tech.key: "TECH & AI", world.key: "WORLD NEWS"}
 MIN_EDITORIAL_SCORE = 40
 MAX_PER_PUBLISHER = 3
 DRY_RUN = os.getenv('STARBOY_DRY_RUN', '').lower() in ('1','true','yes')
@@ -62,10 +70,9 @@ USER_AGENT = (
 )
 
 # Internal editorial desks: legacy output categories stay compatible with Telegram/approvals.
-CATEGORIES = ["KOLLYWOOD_VIRAL", "TAMIL_NADU", "CHENNAI_LIFE"]
-CINEMA_TARGET = 6
 LEGACY_CATEGORY = {"CHENNAI_LIFE":"TAMIL_NADU"}
 CATEGORY_TAGS = {
+    **{key:(tag,tag) for key,tag in EXTRA_TAGS.items()},
     "KOLLYWOOD_VIRAL": ("CINEMA UPDATE", "CINEMA BUZZ"),
     "TAMIL_NADU": ("TAMIL NADU", "TN BUZZ"),
     "CHENNAI_LIFE": ("NAMMA CHENNAI", "CITY BUZZ"),
@@ -255,7 +262,8 @@ class TamilLinks(HTMLParser):
             url=urljoin(self.base,attr.get("href") or "")
             self.parts=[]
             self.link=""
-            if get_domain(url)==get_domain(self.base) and re.match(r"/(?:tamil/(?:news|reviews|interviews|features)/20\d\d/|News/\d+/|entertainment/cinema/[^/]{18,}|movies/regional-cinema/story/)",urlparse(url).path):
+            if get_domain(url)==get_domain(self.base) and (re.match(r"/(?:tamil/(?:news|reviews|interviews|features)/20\d\d/|News/\d+/|entertainment/cinema/[^/]{18,}|movies/regional-cinema/story/|news/(?:chennai|tamilnadu)/[^/]{15,}|(?:states/tamil-nadu|cities/chennai)/20\d\d/)",urlparse(url).path)
+                    or (get_domain(url)=="www.onlykollywood.com" and re.fullmatch(r"/[a-z0-9-]{24,}/",urlparse(url).path))):
                 self.link=url
                 self.parts.append(attr.get("title") or "")
         if tag=="img" and self.link:
@@ -560,7 +568,6 @@ def story_cluster(items):
     groups=[]
     for raw in items:
         it=dict(raw)
-        it["category"]=focus(it) or it["category"]
         u=canonical_url(it.get("url",""))
         group=next((g for g in groups if g[0].get("breakout")==it.get("breakout") and any((u and u==canonical_url(x.get("url",""))) or similar_story(it["title"],x["title"]) for x in g)),None)
         if group is None: groups.append([it])
@@ -599,7 +606,7 @@ def editorial_score(item):
     age=max(0,(datetime.now(timezone.utc)-date).total_seconds()/3600) if date else None
     fresh=24 if age is not None and age<=3 else 19 if age is not None and age<=12 else 12 if age is not None and age<=24 else 5 if age is not None else 0
     desk=item.get("category","INDIA_WORLD")
-    interest=16 if desk in ("KOLLYWOOD_VIRAL","TAMIL_NADU","CHENNAI_LIFE") else 10
+    interest=16 if item.get("priority") else 10
     useful=min(24,8*sum(matches(title,[term]) for term in IMPACT))
     # Numbers are attractive only because they may indicate a concrete fact.
     concrete=4 if re.search(r"(?<!\w)\d+[.,]?\d*\s*(?:crore|lakh|million|billion|%|km|years|hours|days)",title) else 0
@@ -619,7 +626,7 @@ def editorial_score(item):
 def has_story_hook(it):
     t=it.get("title","").casefold()
     if float(it.get("trend_strength",0) or 0)>=14 or int(it.get("publisher_count",1))>=2:return True
-    if matches(t,IMPACT) or matches(t,CULTURE+LIFE):return True
+    if it.get("priority") or matches(t,IMPACT) or matches(t,CULTURE+LIFE):return True
     if it["category"]=="KOLLYWOOD_VIRAL" and matches(t,CINEMA+("joins","wraps","streaming","poster","song","single","shoot","filming","watch","release","review","sequel","directorial","bo day","first-look","cast","debut","update")): return True
     if re.search(r"(?<!\w)\d+[.,]?\d*\s*(?:crore|lakh|million|billion|%|km|years|hours|days)",t):return True
     if matches(t,LOCAL) and matches(t, LIFE):return True
@@ -716,6 +723,31 @@ class ArticleHTMLParser(HTMLParser):
             self.current_p.append(data)
 
 
+def article_photos(document, title, url):
+    """Only accept structured images bound to an article with a matching headline."""
+    blocks = re.findall(r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+                        document, re.I | re.S)
+    for block in blocks[:12]:
+        try:
+            data = json.loads(block)
+        except (ValueError, RecursionError):
+            continue
+        nodes = data if isinstance(data,list) else [data]
+        if isinstance(data,dict) and isinstance(data.get("@graph"),list):
+            nodes += data["@graph"]
+        for node in nodes:
+            if not isinstance(node,dict) or "Article" not in str(node.get("@type")):
+                continue
+            if not similar_story(title,str(node.get("headline",""))):
+                continue
+            images = node.get("image",[])
+            for image in images if isinstance(images,list) else [images]:
+                if isinstance(image,dict):
+                    image = image.get("url") or image.get("contentUrl")
+                if isinstance(image,str) and image.strip():
+                    yield urljoin(url,image)
+
+
 def scrape_article(item: dict[str, Any]) -> dict[str, Any]:
     url = item.get("url", "")
     if not url or "x.com/" in url.lower():
@@ -765,6 +797,7 @@ def scrape_article(item: dict[str, Any]) -> dict[str, Any]:
         img_candidates = [
             parser.og_image,
             parser.twitter_image,
+            *list(article_photos(document,item["title"],final_url))[:2],
             item.get("image_url", ""),
             *[src for src, alt in parser.candidate_images if len(title_tokens(alt) & title_tokens(item["title"])) >= 3][:2],
 
@@ -787,10 +820,10 @@ def scrape_article(item: dict[str, Any]) -> dict[str, Any]:
 # ==============================================================================
 # 6. UNIFIED NEWS COLLECTION (RSS + TAVILY)
 # ==============================================================================
-def collect_rss_candidates():
+def collect_rss_candidates(feeds):
     # Fetch different publishers concurrently but serialize requests to the same host.
     by_host = {}
-    for feed in RSS_FEEDS:
+    for feed in feeds:
         by_host.setdefault(get_domain(feed["url"]), []).append(feed)
     with ThreadPoolExecutor(max_workers=8) as pool:
         return [item for batch in pool.map(read_rss, by_host.values()) for item in batch]
@@ -817,7 +850,7 @@ def read_rss(feeds):
                     continue
 
                 pub_dt = parse_timestamp_utc(entry.get("published_parsed") or entry.get("published"))
-                if not is_within_max_age(pub_dt, allow_unknown=True):
+                if not is_within_max_age(pub_dt, 48 if feed_cfg["category"]==cinema.key else 36, allow_unknown=True):
                     continue
 
                 img_url = ""
@@ -868,7 +901,7 @@ def collect_tavily_candidates() -> list[dict[str, Any]]:
                     content=normalize_text(item.get("content") or "")
                     if not url or not title or is_blocked_content(url,title,content): continue
                     pub=parse_timestamp_utc(item.get("published_date"))
-                    if not is_within_max_age(pub,allow_unknown=True): continue
+                    if not is_within_max_age(pub,48,allow_unknown=True): continue
                     collected.append({"category":job["category"],"title":title,"body":content,"url":url,
                         "image_url":"","image_candidates":[],"published_dt":pub,"source":get_domain(url),
                         "search_score":item.get("score",0),"discovery":"tavily"})
@@ -1009,13 +1042,15 @@ For TRENDING FILM, do not label it as Tamil cinema or Kollywood.
 For cinema: title/cast/release/major verified milestone, watchlist, or interesting industry angle. Never write a fake movie review or invent a box-office figure.
 For Tamil Nadu news: explain what happened and why it matters. Politics is neutral reporting; distinguish claims from established facts, do not campaign or manufacture reactions.
 For sports: results/records/squad changes with specific evidence, not generic speculation.
+For TECH_AI: distinguish announced features from available features. Mention price and availability only with evidence.
+For WORLD: preserve attribution and uncertainty. Use neutral language, especially for sensitive news.
 For Chennai life: give a practical local detail only if supported. Only create a factual news card. No memes or video concepts.
 Headline: 5–12 plain English words, max 76 characters. Lead with the film, place or person, then use an active verb and one specific development. Identify the platform or date when available for OTT, and include the currency, period and territory for box office if supplied. Preserve attribution, proposals, uncertainty and denials. Never add hype, an exclusive label or urgency. Use concrete quantities only if supplied. No source headline copying, emojis, misleading viral claims, or clickbait.
 Summary: 1–2 short original sentences, 200 chars max. Caption: 1–3 short lines, <=350 chars, natural English or light Tanglish, one distinct audience hook; no stock 'what's your take' filler, no unsupported claims, attribution where appropriate. Hashtags: 3–5 relevant ones.
 Angle: one short explanation of why the audience cares. Format: NEWS_CARD only.
 Do not mark anything verified merely from search snippets, article headlines, search popularity, or multiple possibly syndicated sources. Human verification is required before publication.
 Return JSON keys skip(boolean), headline, summary, caption, hashtags, angle, format. If inadequate evidence, skip=true. No extra text."""
-    for model_id in models[:3]:
+    for model_id in models[:2]:
         try:
             resp=requests.post("https://api.groq.com/openai/v1/chat/completions",
                 headers={"Authorization":f"Bearer {GROQ_API_KEY}","Content-Type":"application/json"},
@@ -1023,11 +1058,14 @@ Return JSON keys skip(boolean), headline, summary, caption, hashtags, angle, for
                       "temperature":0.3,"max_tokens":650},timeout=30)
             if resp.status_code!=200:
                 print(f"Groq {model_id} HTTP {resp.status_code}")
-                if resp.status_code==429: time.sleep(1.0)
+                if resp.status_code==429:
+                    models.clear()
+                    return None
                 continue
             parsed=parse_llm_json(resp.json()["choices"][0]["message"]["content"])
             if not parsed or not isinstance(parsed.get("skip"),bool): continue
             if parsed["skip"]:
+                item["editorial_skip"]=True
                 print(f"Editorial skip by {model_id}: {item['title'][:85]}")
                 return None
             headline=normalize_text(str(parsed.get("headline",""))).upper()
@@ -1141,6 +1179,8 @@ def wordmark(draw):
 
 # Section colours remain readable against the dark lower panel.
 PALETTE = {
+    "MORNING": "#FFAF63",
+    "SPORTS": "#60ACFF", "TECH & AI": "#CB9AFF", "WORLD NEWS": "#FF6868",
     "TRENDING FILM": "#FFCB62", "TAMIL CINEMA": "#FFCB62", "FIRST LOOK": "#FFCB62",
     "BOX OFFICE": "#92E9AA", "OTT WATCH": "#C4A2FF",
     "CHENNAI": "#78C6FF", "TAMIL NADU": "#5EE2D4",
@@ -1151,6 +1191,7 @@ STREAM_TERMS = ("ott","netflix","prime video","jiohotstar","streaming","zee5","s
 AMOUNT = re.compile(r"(?<!\w)(?:(?:₹|RS\.?|INR)\s*)?\d[\d,]*(?:\.\d+)?\s*(?:CRORES?|CR|LAKHS?|MILLION|BILLION)\b",re.I)
 
 def section(it):
+    if it["category"] in EXTRA_TAGS: return EXTRA_TAGS[it["category"]]
     if it.get("breakout"): return "TRENDING FILM"
     title=it["title"]
     if it["category"]=="KOLLYWOOD_VIRAL":
@@ -1277,11 +1318,11 @@ def photo_for_story(item):
                 continue
             if not article.get("image_candidates") or not article.get("published_dt"):
                 article = scrape_article(dict(article, image_candidates=article.get("image_candidates") or []))
-            if (article.get("blocked") or not is_within_max_age(article.get("published_dt"))
+            if (article.get("blocked") or not is_within_max_age(article.get("published_dt"),item.get("max_age",36))
                 or is_blocked_content(article["url"],article["title"],article.get("body") or "")
                 or matches(article["title"], LOW_SIGNAL)):
                 continue
-        for url in (article.get("image_candidates") or [])[:3]:
+        for url in (article.get("image_candidates") or [])[:5]:
             img = fetch_verified_image([url])
             if img is None:
                 continue
@@ -1335,14 +1376,16 @@ def audience_score(it):
         "Several sources covering this story" if it.get("publisher_count",0)>1 else
         "Tamil cinema update" if it["category"]=="KOLLYWOOD_VIRAL" else "Local public interest")
     practical=matches(t,LIFE+("deadline","fares","fees","free","timings","jobs","tickets"))
-    emotional=matches(t,CULTURE+("wins","victory","reunion","tribute","award","comeback"))
+    if desk in EXTRA_TAGS:
+        it["review_reason"] = {sports.key:"Sporting milestone or competition update",
+                               tech.key:"Technology and digital services", world.key:"International development"}[desk]
+    practical = practical or (it.get("priority",False) and desk in EXTRA_TAGS)
     parts={
         "Tamil relevance":20 if matches(t,LOCAL+SOUTH_CINEMA+("csk","dhoni","tamil")) else
                           16 if desk in ("CHENNAI_LIFE","TAMIL_NADU","KOLLYWOOD_VIRAL") else 7,
-        "Sharing":min(20,3+11*practical+5*fan+4*emotional+9*planning+6*discussion+5*(kind=="PUBLIC ALERT")),
-        "Trend":min(15,round(max(0,it.get("trend_strength",0))*0.75)+3*max(0,it.get("publisher_count",1)-1)),
+        "Sharing":min(20,3+11*practical+5*fan+9*planning+6*discussion+5*(kind=="PUBLIC ALERT")),
+        "Trend":min(25,round(max(0,it.get("trend_strength",0)))+5*max(0,it.get("publisher_count",1)-1)),
         "Curiosity":min(15,5*bool(re.search(r"\d",t))+5*matches(t,IMPACT)+6*surprise+4*discussion+4*planning),
-        "Emotion":10 if emotional else 5 if fan else 0,
         "Freshness":10 if age<=3 else 7 if age<=12 else 4 if age<=24 else 1,
         "Visual":10 if it.get("image_candidates") else 5 if it.get("photo_alternates") else 0,
     }
@@ -1363,11 +1406,13 @@ def review_queue(scored):
         if it["category"]=="TAMIL_NADU" and not matches(title,LOCAL+POLITICS) and not matches(title,LIFE):
             continue
         strong=has_story_hook(it)
-        if not focus(it) or matches(title,("possession of ganja","preventive detention","anticipatory bail")): continue
-        relevant=it["category"]=="KOLLYWOOD_VIRAL" or matches(title,LOCAL+LIFE+POLITICS)
+        if not it.get("published_dt"): continue
+        relevant=it["category"] in EXTRA_TAGS or it["category"]==cinema.key or matches(title,LOCAL+LIFE+POLITICS)
         if section(it) in ("OTT WATCH","FIRST LOOK","PUBLIC ALERT","BOX OFFICE") or matches(title,("metro","traffic","bus","school holiday","train","power cut","water supply")):
             strong=True
-        if it.get("breakout"):
+        if it["category"] in EXTRA_TAGS and it["editorial_score"]>=25 and (strong or len(it.get("body",""))>=65):
+            tiers[0 if strong else 1].append(it)
+        elif it.get("breakout"):
             tiers[0].append(it)
         elif it["category"]=="KOLLYWOOD_VIRAL" and strong and it["editorial_score"]<30 and len(it.get("body",""))>=65:
             tiers[1].append(it)
@@ -1399,6 +1444,9 @@ def send_telegram_card(index: int, draft: dict[str, Any]) -> bool:
     )
     caption = caption.encode("utf-16-le")[:2040].decode("utf-16-le",errors="ignore")
 
+    if draft.get("engine") == "MORNING":
+        caption = (f"☀️ MORNING #{index} • REVIEW\n\n{draft['caption']}\n\n"
+                   f"{draft['hashtags']}\n\nOriginal STAR BOY message and artwork.")
     reply_markup = {
         "inline_keyboard": [
             [
@@ -1430,12 +1478,13 @@ def send_telegram_card(index: int, draft: dict[str, Any]) -> bool:
                     timeout=30,
                 )
             if resp.status_code == 200 and resp.json().get("ok"):
+                draft["telegram_message_id"] = resp.json().get("result",{}).get("message_id")
                 return True
             if resp.status_code == 429:
                 retry_after = int(resp.json().get("parameters", {}).get("retry_after", 5))
                 time.sleep(retry_after + 1)
                 continue
-            print(f"⚠️ Telegram error (attempt {attempt + 1}): {resp.text[:160]}")
+            print(f"⚠️ Telegram HTTP {resp.status_code} (attempt {attempt + 1})")
             time.sleep(2)
         except Exception as exc:
             print(f"⚠️ Telegram send exception: {type(exc).__name__}")
@@ -1446,24 +1495,10 @@ def send_telegram_card(index: int, draft: dict[str, Any]) -> bool:
 # ==============================================================================
 # 10. KOLLYWOOD-FIRST BATCH SELECTION & MAIN ORCHESTRATOR
 # ==============================================================================
-def select_prioritized_queue(items: list[dict[str, Any]], limit: int = MAX_SCRAPES) -> list[dict[str, Any]]:
-    buckets={c:[] for c in CATEGORIES}
-    for item in items:
-        item["category"]=focus(item) or item["category"]
-    for it in ranked_items(items): buckets[it["category"]].append(it)
-    # Round robin between desks before global overflow. No RSS order or scrape completion bias.
-    queue=[]
-    while len(queue)<limit and any(buckets.values()):
-        active=[bucket[0] for bucket in buckets.values() if bucket]
-        for it in sorted(active,key=lambda x:(-x["editorial_score"],x["title"],x["url"])):
-            if len(queue)>=limit: break
-            queue.append(buckets[it["category"]].pop(0))
-    return queue
-
 def source_card(it):
     """Make a private review draft from a screened publisher story without inventing details."""
     url, title, desk = it["url"], normalize_text(it["title"]), it["category"]
-    if (it.get("blocked") or not is_within_max_age(it.get("published_dt"))
+    if (it.get("blocked") or not is_within_max_age(it.get("published_dt"),it.get("max_age",36))
             or not 18 <= len(title) <= 150 or not re.search("[a-zA-Z]", title)
             or get_domain(url) in ("news.google.com","google.com")
             or is_blocked_content(url,title,it.get("body",""))
@@ -1474,11 +1509,17 @@ def source_card(it):
     lead = re.split(r"(?<=[!?])\s+|(?<!\b[A-Z]\.)(?<=\.)\s+",body,maxsplit=1)[0]
     summary = lead if 42 <= len(lead) <= 200 else title
     tags, question = {
+        "SPORTS": ("#Sports #SportsNews", ""),
+        "TECH_AI": ("#Technology #TechNews", ""),
+        "WORLD": ("#WorldNews #GlobalUpdates", ""),
         "KOLLYWOOD_VIRAL": ("#Kollywood #TamilCinema", "Indha padam unga watchlist-la irukka?"),
         "TAMIL_NADU": ("#TamilNadu #TNNews", "What would this mean for your district?"),
         "CHENNAI_LIFE": ("#Chennai #NammaChennai", "What should more people in Chennai know about this?"),
     }[desk]
-    if it.get("breakout"):
+    if desk in EXTRA_TAGS:
+        if desk == tech.key and matches(title, ("ai","chatgpt","openai","claude","gemini")):
+            tags = "#AI #TechNews"
+    elif it.get("breakout"):
         tags,question="#Cinema #MovieNews","Indha padam unga watchlist-la irukka?"
     elif section(it)=="OTT WATCH":
         tags,question="#TamilCinema #OTT","Weekend watchlist-la idha add pannalama?"
@@ -1500,8 +1541,8 @@ def source_card(it):
             "source_draft":True}
 
 
-def send_empty_status():
-    lines = ["STAR BOY | Manual run complete. No new eligible cards this run."]
+def send_status(message):
+    lines = [message]
     try:
         response = requests.post(
             f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
@@ -1518,210 +1559,275 @@ def send_empty_status():
         raise SystemExit(f"Telegram sendMessage failed: {type(exc).__name__}") from None
 
 
-def main() -> None:
-    print("STAR BOY v3.5 | Tamil cinema and Tamil Nadu news cards only")
+def discover(engine, trends):
+    feeds = [f for f in RSS_FEEDS if f["category"] == engine.key]
+    feeds.extend({"category": engine.key, "url": u} for u in engine.feeds)
+    pages = engine.pages + (CINEMA_SECTIONS if engine is cinema else ())
+    with ThreadPoolExecutor(3) as workers:
+        listings = [workers.submit(tamil_listing, u) for u in pages]
+        items = collect_rss_candidates(feeds)
+        for job in listings:
+            for item in job.result():
+                item.update(category=engine.key, discovery="publisher_section")
+                items.append(item)
+    if engine is cinema and not DRY_RUN:
+        items.extend(collect_tavily_candidates())
+    if engine in (cinema, local):
+        items.extend(dict(t) for t in trends if t.get("url"))
+    apply_trend_signals(items, trends)
+    if engine is cinema:
+        cinema.prepare(items, trends, sys.modules[__name__])
+    return items
+
+
+def eligible(engine, item, history, scraped=False):
+    title, url = item["title"], item["url"]
+    dated = item.get("published_dt")
+    if not canonical_url(url) or canonical_url(url) in history["seen"]:
+        return "known URL"
+    if not is_within_max_age(dated, engine.hours, allow_unknown=not scraped):
+        return "missing date or stale"
+    if scraped and get_domain(url) in ("google.com", "news.google.com"):
+        return "unresolved URL"
+    if item.get("blocked") or is_blocked_content(url, title, item.get("body", "")):
+        return "blocked"
+    if matches(title, LOW_SIGNAL + ("bigg boss", "liquor rush", "liquor sales", "relationship rumours",
+                                   "dating report", "anticipatory bail", "preventive detention", "possession of ganja")):
+        return "low signal"
+    if not engine.accepts(item, sys.modules[__name__]):
+        return "off topic"
+    if item.get("breakout", {}).get("film") in history["films"] or is_similar_title(title, history["titles"]):
+        return "seen story"
+    item["category"] = focus(item) if engine is local else engine.key
+    item["priority"] = matches(title, engine.priority)
+    item["max_age"] = engine.hours
+    return None
+
+
+def run_engine(engine, history, trends):
+    raw = discover(engine, trends)
+    counts = Counter()
+    def screen(items, scraped):
+        for item in items:
+            reason = eligible(engine, item, history, scraped)
+            if reason:
+                counts[reason] += 1
+            else:
+                yield item
+    candidates = story_cluster(list(screen(raw, False)))
+    candidates.sort(key=lambda x: (get_domain(x["url"]) in ("news.google.com", "google.com"),
+                                   not bool(x.get("breakout")), not x["priority"], -editorial_score(x)))
+    with ThreadPoolExecutor(5) as workers:
+        results = workers.map(scrape_article, candidates[:engine.budget])
+        stories = story_cluster(list(screen(results, True)))
+    choices = review_queue(ranked_items(stories))
+    primary, overflow, domains = [], [], Counter()
+    for story in choices:
+        domain = source_ref(story)
+        (primary if domains[domain] < MAX_PER_PUBLISHER else overflow).append(story)
+        domains[domain] += 1
+    print(f"{engine.label}: {len(raw)} leads, {len(candidates)} unique, {len(stories)} dated, "
+          f"{len(choices)} eligible. Exclusions {dict(counts)}")
+    return cinema.order(primary + overflow) if engine is cinema else primary + overflow
+
+
+def independent_queues(history, engines):
+    try:
+        trends = collect_trends_candidates()
+    except Exception as exc:
+        print("::warning::Trends unavailable", type(exc).__name__)
+        trends = []
+    with ThreadPoolExecutor(3) as workers:
+        jobs = {e: workers.submit(run_engine, e, history, trends) for e in engines}
+        queues = {}
+        for engine, job in jobs.items():
+            try:
+                queues[engine] = job.result()
+            except Exception as exc:
+                print(f"::warning::{engine.label} discovery failed ({type(exc).__name__} on line {exc.__traceback__.tb_lineno})")
+                queues[engine] = []
+    return queues
+
+
+def editor_picks(records):
+    ordered = sorted(records, key=lambda d: (-d["audience_score"], -d["editorial_score"], d["index"]))
+    for rank, draft in enumerate(ordered[:5], 1):
+        draft["editor_rank"] = rank
+    return ordered[:5]
+
+
+def recap(records, engines):
+    counts = Counter(d["engine"] for d in records)
+    picks = editor_picks(records)
+    lines = ["STAR BOY • Editor’s Top " + str(len(picks))]
+    lines.extend(f"{d['editor_rank']}. #{d['index']} [{d['tag']}] {d['headline']}" for d in picks)
+    lines += ["", " • ".join(f"{e.label} {counts[e.key]}/{e.limit}" for e in engines),
+              "Review the original cards before approving. Scores are estimates."]
+    return "\n".join(lines)
+
+
+def main():
+    print("STAR BOY v4 | Five news engines and one daily morning card")
     if not DRY_RUN and not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID):
-        raise SystemExit("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID in Actions secrets")
+        raise SystemExit("Missing Telegram configuration")
     if not DRY_RUN:
         os.makedirs(OUTPUT_DIR, exist_ok=True)
         cleanup_old_cards()
-    history_data=load_json(HISTORY_FILE,{"urls":[],"titles":[]})
-    if isinstance(history_data,list):history_data={"urls":history_data,"titles":[]}
-    history_urls=list(history_data.get("urls",[]))
-    seen_urls={canonical_url(x) for x in history_urls}
-    seen_titles=list(history_data.get("titles",[]))
-    with ThreadPoolExecutor(max_workers=3) as discovery:
-        listings=[discovery.submit(tamil_listing,u) for u in
-                  CINEMA_SECTIONS]
-        rss=collect_rss_candidates()
-        for job in listings:
-            rss.extend(job.result())
-    # Dry run skips paid-metered Tavily by default; enable deliberately with the normal run.
-    tavily=[] if DRY_RUN else collect_tavily_candidates()
-    trends=collect_trends_candidates()
-    raw_items=rss+tavily+[t for t in trends if t.get("discovery")!="topic"]
-    apply_trend_signals(raw_items,trends)
-    mark_breakouts(raw_items,trends)
-    recent_films={k:v for k,v in history_data.get("trending_films",{}).items()
-                  if is_within_max_age(parse_timestamp_utc(v),24)}
-    print(f"Discovery: RSS={len(rss)} Tavily={len(tavily)} Trends={len(trends)}")
-    filtered=[]
-    for item in raw_items:
-        url=item.get("url",""); title=item.get("title","")
-        if not canonical_url(url) or not title or canonical_url(url) in seen_urls: continue
-        if not is_within_max_age(item.get("published_dt"), allow_unknown=True): continue
-        if is_blocked_content(url,title,item.get("body","")) or is_similar_title(title,seen_titles):continue
-        if item.get("breakout",{}).get("film") in recent_films: continue
-        item["category"]=focus(item)
-        if item["category"]: filtered.append(item)
-    clusters=story_cluster(filtered)
-    # Google News wrappers often return an interstitial. Give publisher URLs first use of the budget.
-    direct, wrappers = [], []
-    for it in clusters:
-        if matches(it["title"], LOW_SIGNAL + ("celebrity couple","relationship official","dating report","dating rumours","dating rumors","relationship rumours","liquor sales","liquor rush","dream11","live updates","bigg boss")):
-            continue
-        (wrappers if get_domain(it["url"]) in ("news.google.com","google.com") else direct).append(it)
-    def desk_queue(cinema):
-        queue=[]
-        for group in (direct,wrappers):
-            choices=[it for it in group if (it["category"]=="KOLLYWOOD_VIRAL")==cinema]
-            queue.extend(select_prioritized_queue(choices,MAX_SCRAPES))
-        return sorted(queue,key=lambda it:not it.get("breakout"))
-    films,news=desk_queue(True),desk_queue(False)
-    film_budget=max(round(MAX_SCRAPES*CINEMA_TARGET/TARGET_BATCH_SIZE),MAX_SCRAPES-len(news))
-    shortlist=films[:film_budget]
-    shortlist+=news[:MAX_SCRAPES-len(shortlist)]
-    print(f"Cinema scrape attempts: {min(len(films),film_budget)} of {len(films)} | Local leads: {len(news)}")
-    print(f"Shortlist: {len(filtered)} leads → {len(clusters)} stories → {len(shortlist)} balanced scrape attempts")
-    scraped=[]
-    with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_SCRAPES) as pool:
-        futures=[pool.submit(scrape_article,it) for it in shortlist]
-        for fut in as_completed(futures):
-            try:
-                it=fut.result()
-                if it.get("blocked") or not is_within_max_age(it.get("published_dt")):continue
-                if get_domain(it.get("url","")) in ("news.google.com","google.com"):continue  # unresolved redirect, no publisher to review
-                if canonical_url(it.get("url","")) in seen_urls or is_blocked_content(it["url"],it["title"],it.get("body","")):continue
-                if is_similar_title(it["title"],seen_titles):continue
-                it["category"]=focus(it)
-                if it["category"]: scraped.append(it)
-            except Exception:continue
-    scored=ranked_items(story_cluster(scraped))
-    print(f"After scrape: {len(scored)} unique dated stories")
-    work_queue = review_queue(scored)
-    if not USE_SOURCE_IMAGES:
-        print("Source images disabled. No photo cards can be generated.")
-        work_queue=[]
-    groq_models=discover_groq_models() if work_queue and not DRY_RUN else []
-    failed=False
-    recent=history_data.get("research_urls",[])
-    if work_queue and not groq_models and not DRY_RUN:
-        print("Groq unavailable. Using source-based review cards.")
-    print(f"Groq models: {groq_models[:3]}")
+    history_data = load_json(HISTORY_FILE, {"urls": [], "titles": []})
+    if isinstance(history_data, list):
+        history_data = {"urls": history_data, "titles": []}
+    history_urls = list(history_data.get("urls", []))
+    seen_titles = list(history_data.get("titles", []))
+    recent = history_data.get("research_urls", [])
+    recent_films = {k:v for k,v in history_data.get("trending_films",{}).items()
+                    if is_within_max_age(parse_timestamp_utc(v),24)}
+    history = {"seen": {canonical_url(u) for u in history_urls}, "titles": seen_titles, "films": recent_films}
+    selected = os.getenv("STARBOY_ENGINE","all") or "all"
+    engines = [e for e in ENGINES if selected in ("all",e.key)]
+    if not engines and selected != "MORNING":
+        raise SystemExit("Unknown engine")
+    now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+    failed = False
     stamp=datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    batch_records=[]; used_final_titles=[]; used_story_titles=[]; desk_counts=Counter(); domain_counts=Counter()
+    batch_records=[]; used_final_titles=[]; used_story_titles=[]
     image_history=history_data.get("photo_hashes",[])
     used_photos=[int(x,16) for x in image_history if isinstance(x,str) and re.fullmatch("[0-9a-f]{1,16}",x)]
     stats=Counter()
-    # Count successful deliveries, so unavailable photos never consume a reserved slot.
-    def diverse(items):
-        primary, extra, counts = [], [], Counter()
-        for it in items:
-            domain=source_ref(it)
-            (primary if counts[domain]<MAX_PER_PUBLISHER else extra).append(it)
-            counts[domain]+=1
-        return primary+extra
-    tamil=diverse([it for it in work_queue if it["category"]=="KOLLYWOOD_VIRAL" and not it.get("breakout")])
-    trending=sorted([it for it in work_queue if it.get("breakout")],
-                    key=lambda it:(it["breakout"]["india_trends"],len(it["breakout"]["publishers"]),it["audience_score"]),reverse=True)
-    local=diverse([it for it in work_queue if it["category"]!="KOLLYWOOD_VIRAL"])
-    print(f"Eligible Kollywood: {len(tamil)} | Trending exceptions: {len(trending)} | Tamil Nadu: {len(local)}")
-    used_breakout=False
-    for pool,quota in ((trending+tamil,CINEMA_TARGET),(local,TARGET_BATCH_SIZE-CINEMA_TARGET)):
-        if quota<=0: continue
-        limit=min(TARGET_BATCH_SIZE,len(batch_records)+quota)
-        if failed or len(batch_records)>=TARGET_BATCH_SIZE: break
-        for item,photo_data in photo_queue(pool):
-            if item.get("breakout") and used_breakout: continue
-            desk=item["category"]
-            dom=source_ref(item) or get_domain(item["url"])
-            if is_similar_title(item["title"],used_story_titles):
-                stats["duplicate story"]+=1
-                continue
-            if not photo_data:
-                stats[desk+" no suitable photo"]+=1
-                continue
-            img,photo_url,photo_source,signature=photo_data
-            if any((signature^old).bit_count()<=4 for old in used_photos):
-                stats[desk+" repeated photo"]+=1
-                continue
-            editorial = rewrite_with_groq(item,groq_models) if groq_models and len(item.get("body","")) >= 65 else None
-            if editorial is None:
-                editorial = source_card(item)
-            if editorial is None:
-                continue
-            if item.get("breakout"):
-                if matches(" ".join(editorial[k] for k in ("headline","summary","caption")),("kollywood","tamil cinema")):
-                    editorial=source_card(item)
-                    if not editorial: continue
-                editorial["hashtags"]="#Cinema #MovieNews #StarBoyNews"
-            copy = editorial["caption"].strip()
-            if INSTAGRAM_HANDLE not in copy:
-                copy += f"\n\nFollow {INSTAGRAM_HANDLE} for Tamil Nadu and cinema updates ⚡"
-            editorial["caption"] = copy
-            headline=clean_headline(editorial["headline"])
-            if not headline: continue
-            if is_similar_title(headline,used_final_titles):continue
-            idx=len(batch_records)+1
-            style=section(item)
-            img_path=render_news_card(stamp,idx,headline,img,style)
-            if not img_path:
-                stats["headline does not fit"]+=1
-                continue
-            draft={
-                "source_draft":editorial.get("source_draft",False),
-                "index":idx,"category":LEGACY_CATEGORY.get(desk,desk),"editorial_desk":desk,
-                "verification_status":"REVIEW_REQUIRED","tag":style,"review_reason":item["review_reason"],
-                "headline":headline,"summary":editorial["summary"],"caption":editorial["caption"],
-                "hashtags":editorial["hashtags"],"source_url":item["url"],
-                "source_refs":item.get("source_refs",[]),"publisher_count":item.get("publisher_count",1),
-                "audience_score":item["audience_score"],"audience_signals":item["audience_signals"],
-                "editorial_score":item["editorial_score"],"score_reason":item["score_reason"],
-                "angle":editorial.get("angle",""),"format_hint":editorial.get("format_hint","NEWS_CARD"),
-                "image_rights_status":"Publisher image: confirm reuse permission before approval.",
-                "photo_source_url":photo_source,"original_photo_url":photo_url,
-                "image_path":img_path,"image_url":f"{GITHUB_RAW_BASE}/{os.path.basename(img_path)}",
-                "status":"PENDING","created_at":datetime.now(timezone.utc).isoformat()
-            }
-            if desk=="KOLLYWOOD_VIRAL":
-                draft["cinema_scope"]="TRENDING_FILM" if item.get("breakout") else "KOLLYWOOD"
-                draft["trend_evidence"]=item.get("breakout")
-            sent=DRY_RUN or send_telegram_card(idx,draft)
-            print(f"{'PREVIEW' if DRY_RUN else '✅' if sent else '⚠️'} #{idx} [{desk}] score={item['editorial_score']} {headline}")
-            if not sent:
-                failed=True
-                os.remove(img_path)
-                break
-            batch_records.append(draft);used_final_titles.append(headline);used_story_titles.append(item["title"])
-            if item.get("breakout"):
-                used_breakout=True
-                recent_films[item["breakout"]["film"]]=draft["created_at"]
-            desk_counts[desk]+=1;domain_counts[dom]+=1
-            # Preserve order and include original source title in history, not just generated copy.
-            history_urls.append(item["url"]);seen_titles.append(item["title"])
-            used_photos.append(signature)
-            if photo_source != item["url"]: stats["alternate publisher photo"]+=1
-            if len(batch_records)>=limit: break
-            if not DRY_RUN: time.sleep(0.5)
-        if failed or len(batch_records)>=TARGET_BATCH_SIZE:break
+    used_breakout = False
+    if selected in ("all","MORNING") and (morning.due(now,history_data,os.getenv("STARBOY_CRON",""))
+                                           or (DRY_RUN and selected=="MORNING")):
+        try:
+            card = morning.create(now, stamp, sys.modules[__name__])
+            if DRY_RUN or send_telegram_card(1,card):
+                batch_records.append(card)
+                history_data["morning_date"] = now.date().isoformat()
+                print("Morning card:",card["headline"])
+                if not DRY_RUN:
+                    save_json(HISTORY_FILE,history_data)
+                    save_json(PENDING_FILE,batch_records)
+                if not DRY_RUN: time.sleep(1.1)
+            else:
+                failed = True
+        except Exception as exc:
+            print("::warning::Morning card failed", type(exc).__name__)
+    elif selected=="MORNING":
+        print("Morning card already sent today or outside the morning window (7 AM to noon IST).")
+    queues = independent_queues(history, engines) if engines and USE_SOURCE_IMAGES and not failed else {}
+    groq_models = discover_groq_models() if any(queues.values()) and not DRY_RUN else []
+    covered = set()
+    for engine, pool in queues.items():
+        if failed: break
+        limit = len(batch_records) + engine.limit
+        try:
+            for item,photo_data in photo_queue(pool):
+                if item.get("breakout") and used_breakout: continue
+                desk=item["category"]
+                event = tech.event(item["title"]) if engine is tech else None
+                if event and event in covered:
+                    stats["same tech event"] += 1
+                    continue
+                if canonical_url(item["url"]) in {canonical_url(d["source_url"]) for d in batch_records} or is_similar_title(item["title"],used_story_titles):
+                    stats["duplicate story"]+=1
+                    continue
+                if not photo_data:
+                    stats[desk+" no suitable photo"]+=1
+                    continue
+                img,photo_url,photo_source,signature=photo_data
+                item["audience_signals"]["Visual"] = 10 if min(img.size)>=720 else 7 if min(img.size)>=480 else 5
+                item["audience_score"] = sum(item["audience_signals"].values())
+                if any((signature^old).bit_count()<=4 for old in used_photos):
+                    stats[desk+" repeated photo"]+=1
+                    continue
+                editorial = rewrite_with_groq(item,groq_models) if groq_models and len(item.get("body","")) >= 65 else None
+                if item.get("editorial_skip"):
+                    stats[desk+" editorial skip"]+=1
+                    continue
+                if editorial is None:
+                    editorial = source_card(item)
+                if editorial is None:
+                    continue
+                if item.get("breakout"):
+                    if matches(" ".join(editorial[k] for k in ("headline","summary","caption")),("kollywood","tamil cinema")):
+                        editorial=source_card(item)
+                        if not editorial: continue
+                    editorial["hashtags"]="#Cinema #MovieNews #StarBoyNews"
+                copy = editorial["caption"].strip()
+                if INSTAGRAM_HANDLE not in copy:
+                    copy += f"\n\nFollow {INSTAGRAM_HANDLE} for more updates ⚡"
+                editorial["caption"] = copy
+                headline=clean_headline(editorial["headline"])
+                if not headline: continue
+                if is_similar_title(headline,used_final_titles):continue
+                idx=len(batch_records)+1
+                style=section(item)
+                img_path=render_news_card(stamp,idx,headline,img,style)
+                if not img_path:
+                    stats["headline does not fit"]+=1
+                    continue
+                draft={
+                    "engine":engine.key,
+                    "source_draft":editorial.get("source_draft",False),
+                    "index":idx,"category":LEGACY_CATEGORY.get(desk,desk),"editorial_desk":desk,
+                    "verification_status":"REVIEW_REQUIRED","tag":style,"review_reason":item["review_reason"],
+                    "headline":headline,"summary":editorial["summary"],"caption":editorial["caption"],
+                    "hashtags":editorial["hashtags"],"source_url":item["url"],
+                    "source_refs":item.get("source_refs",[]),"publisher_count":item.get("publisher_count",1),
+                    "audience_score":item["audience_score"],"audience_signals":item["audience_signals"],
+                    "editorial_score":item["editorial_score"],"score_reason":item["score_reason"],
+                    "angle":editorial.get("angle",""),"format_hint":editorial.get("format_hint","NEWS_CARD"),
+                    "image_rights_status":"Publisher image: confirm reuse permission before approval.",
+                    "photo_source_url":photo_source,"original_photo_url":photo_url,
+                    "image_path":img_path,"image_url":f"{GITHUB_RAW_BASE}/{os.path.basename(img_path)}",
+                    "status":"PENDING","created_at":datetime.now(timezone.utc).isoformat()
+                }
+                if desk=="KOLLYWOOD_VIRAL":
+                    draft["cinema_scope"]="TRENDING_FILM" if item.get("breakout") else "KOLLYWOOD"
+                    draft["trend_evidence"]=item.get("breakout")
+                sent=DRY_RUN or send_telegram_card(idx,draft)
+                print(f"{'PREVIEW' if DRY_RUN else '✅' if sent else '⚠️'} #{idx} [{desk}] score={item['editorial_score']} {headline}")
+                if not sent:
+                    failed=True
+                    os.remove(img_path)
+                    break
+                batch_records.append(draft);used_final_titles.append(headline);used_story_titles.append(item["title"])
+                if item.get("breakout"):
+                    used_breakout=True
+                    recent_films[item["breakout"]["film"]]=draft["created_at"]
+                if event: covered.add(event)
+                # Preserve order and include original source title in history, not just generated copy.
+                history_urls.append(item["url"]);seen_titles.append(item["title"])
+                used_photos.append(signature)
+                if photo_source != item["url"]: stats["alternate publisher photo"]+=1
+                if not DRY_RUN: time.sleep(1.1)
+                if len(batch_records)>=limit: break
+        except Exception as exc:
+            print(f"::warning::{engine.label} card processing failed ({type(exc).__name__})")
+        if failed: break
 
-    print("Card mix:",dict(desk_counts))
-    print(f"Photo cards: {len(batch_records)}/{TARGET_BATCH_SIZE}. Checks: {dict(stats)}")
+    news = [d for d in batch_records if d["engine"] != "MORNING"]
+    message = recap(news, engines) if news else ""
+    print(message)
+    print(f"News cards: {len(news)}/{sum(e.limit for e in engines)}. Checks: {dict(stats)}")
     if DRY_RUN:
-        print("Dry run only. No Telegram sends, Groq, Tavily or history updates.")
-        return
+        print("Dry run. No Telegram, Groq, Tavily or history changes.")
+        return batch_records
     if batch_records:
         save_json(PENDING_FILE,batch_records)
-        history_data.update({"trending_films":recent_films,"urls":list(dict.fromkeys(history_urls))[-500:],"titles":seen_titles[-500:],"research_urls":recent,"photo_hashes":[format(x,"x") for x in used_photos[-500:]]})
+        history_data.update({"trending_films":recent_films,"urls":list(dict.fromkeys(history_urls))[-500:],
+                             "titles":seen_titles[-500:],"research_urls":recent,
+                             "photo_hashes":[format(x,"x") for x in used_photos[-500:]]})
         save_json(HISTORY_FILE,history_data)
-        print(f"Saved {len(batch_records)} review drafts (not verified or published). Mix: {dict(desk_counts)}")
-    elif not failed:
-        if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
-            send_empty_status()
-        else:
-            print("No new eligible cards this run.")
-    if failed and batch_records:
-        # Let the next Actions step persist the successfully delivered subset.
-        print("::error::Partial Telegram failure. Only delivered drafts saved. Retry remaining stories next run.")
-    elif failed:
-        raise SystemExit("Telegram delivery failed. Unsent stories remain eligible.")
+        if message:
+            try:
+                send_status(message)
+            except SystemExit as exc:
+                print(f"::warning::Recap unavailable. {exc}")
+    elif not failed and os.getenv("GITHUB_EVENT_NAME")=="workflow_dispatch" and engines:
+        send_status("STAR BOY | No new eligible cards. Check the engine counts in Actions.")
+    if failed:
+        raise SystemExit("Telegram delivery failed. Only accepted drafts saved.")
+    return batch_records
+
 
 if __name__ == "__main__":
     main()
-
-
-
-
-
-
-
