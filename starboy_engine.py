@@ -203,6 +203,7 @@ def news_rss(query: str, language: str = "en") -> str:
 SEARCH_LANES = [
     ("KOLLYWOOD_VIRAL", '("Tamil dubbed" OR "Tamil Nadu box office" OR "Chennai theatres") (film OR movie OR release)'),
     ("KOLLYWOOD_VIRAL", '(Hollywood OR Bollywood OR Telugu OR Malayalam) ("box office" OR trailer OR "advance booking") India'),
+    ("KOLLYWOOD_VIRAL", '(Kollywood OR "Tamil film") (casting OR "in talks" OR interview OR cameo OR shooting)'),
     ("KOLLYWOOD_VIRAL", '(Kollywood OR "Tamil cinema" OR "Tamil film") (teaser OR trailer OR casting OR "first look")'),
     ("KOLLYWOOD_VIRAL", '(Kollywood OR "Tamil movie") (release OR "box office" OR OTT OR soundtrack)'),
     ("TAMIL_NADU", '("Tamil Nadu" OR Chennai OR Coimbatore OR Madurai) (transport OR scheme OR weather OR events)'),
@@ -253,6 +254,7 @@ class TamilLinks(HTMLParser):
         super().__init__()
         self.base=base
         self.found={}
+        self.photos={}
         self.link=""
         self.parts=[]
 
@@ -263,11 +265,24 @@ class TamilLinks(HTMLParser):
             self.parts=[]
             self.link=""
             if get_domain(url)==get_domain(self.base) and (re.match(r"/(?:tamil/(?:news|reviews|interviews|features)/20\d\d/|News/\d+/|entertainment/cinema/[^/]{18,}|movies/regional-cinema/story/|news/(?:chennai|tamilnadu)/[^/]{15,}|(?:states/tamil-nadu|cities/chennai)/20\d\d/)",urlparse(url).path)
+                    or (get_domain(url)=="www.pinkvilla.com" and re.match(r"/entertainment/south/[^/]{25,}",urlparse(url).path))
+                    or (get_domain(url)=="www.ottplay.com" and re.match(r"/news/[^/]{18,}/[a-z0-9]+",urlparse(url).path))
                     or (get_domain(url)=="www.onlykollywood.com" and re.fullmatch(r"/[a-z0-9-]{24,}/",urlparse(url).path))):
                 self.link=url
                 self.parts.append(attr.get("title") or "")
         if tag=="img" and self.link:
-            self.parts.append(attr.get("alt") or "")
+            alt = normalize_text(attr.get("alt") or "")
+            self.parts.append(alt)
+            # Only the thumbnail inside the same article link, with matching alt text.
+            src = attr.get("data-src") or attr.get("data-original") or attr.get("src")
+            if alt and src and not src.startswith("data:"):
+                self.photos[self.link] = (urljoin(self.base,src), alt)
+
+    def thumbnail(self, link, title):
+        url, alt = self.photos.get(link, ("",""))
+        if canonical_url(url) and len(title_tokens(title) & title_tokens(alt)) >= 3:
+            return [url]
+        return []
 
     def handle_data(self,data):
         if self.link:
@@ -288,7 +303,7 @@ def tamil_listing(base):
         links=TamilLinks(base)
         links.feed(response.text[:1600000])
         return [dict(category="KOLLYWOOD_VIRAL",title=t,url=u,body="",source=get_domain(u),
-                     published_dt=None,discovery="tamil_section",image_candidates=[])
+                     published_dt=None,discovery="tamil_section",image_candidates=links.thumbnail(u,t))
                 for u,t in list(links.found.items())[:24]]
     except Exception as exc:
         print("Tamil section unavailable", get_domain(base),type(exc).__name__)
@@ -472,7 +487,7 @@ def film_route(item):
         return "other"
     if native or explicit or (matches(lead,TAMIL_FILM) and matches(title,FILM_BEATS)):
         return "tamil"
-    if matches(title,TAMIL_TALENT) and matches(title,FILM_BEATS) and not matches(title,("hindi","telugu","kannada","malayalam")):
+    if matches(title,TAMIL_TALENT) and matches(title,FILM_BEATS+("cameo","casting","role","project","team up")) and not matches(title,("hindi","telugu","kannada","malayalam")):
         return "tamil"
     if matches(title,FILM_EVENTS+("ott","screening","movie tickets","theaters")) and not matches(title,("film festival","cinema hall tax","cinema halls closed")):
         return "other"
@@ -577,6 +592,8 @@ def story_cluster(items):
         # Retain evidence collected on an earlier pass.
         best=max(group,key=lambda i:(get_domain(i.get("url",""))!="news.google.com",bool(i.get("published_dt")),len(i.get("body","")),i.get("published_dt") or datetime.min.replace(tzinfo=timezone.utc),i["url"]))
         out=dict(best)
+        if any(x.get("cinema_kind")=="buzz" for x in group) and best.get("cinema_kind")!="denial":
+            out["cinema_kind"]="buzz"
         refs={}
         for item in group:
             for ref in item.get("source_refs",[])+[{"url":item["url"],"source":source_ref(item),"title":item["title"]}]:
@@ -586,7 +603,9 @@ def story_cluster(items):
         out["trend_strength"]=max(float(i.get("trend_strength",0) or 0) for i in group)
         out["search_score"]=max(float(i.get("search_score",0) or 0) for i in group)
         # Keep other full article candidates available if the best image is missing.
-        out["image_candidates"] = best.get("image_candidates", [])[:5]
+        same_page = [img for it in group if canonical_url(it["url"]) == canonical_url(best["url"])
+                     for img in it.get("image_candidates", [])]
+        out["image_candidates"] = list(dict.fromkeys(best.get("image_candidates", []) + same_page))[:6]
         # Keep matched publishers separate so every image retains its actual source.
         alternates = {}
         for other in group:
@@ -616,7 +635,7 @@ def editorial_score(item):
     sources=min(12,max(0,int(item.get("publisher_count",1))-1)*6)
     search=min(4, max(0,float(item.get("search_score",0) or 0))*4)
     quality=5 if len(item.get("body",""))>=100 else 0
-    penalty=18 if matches(title,LOW_SIGNAL) else 0
+    penalty=18 if matches(title,excluded_terms(item)) else 0
     if matches(title,["review","rating"]) and not matches(title,["record","milestone"]): penalty+=6
     score=round(fresh+interest+useful+concrete+local+culture+trend+sources+search+quality-penalty,1)
     item["editorial_score"]=score
@@ -1179,7 +1198,7 @@ def wordmark(draw):
 
 # Section colours remain readable against the dark lower panel.
 PALETTE = {
-    "MORNING": "#FFAF63",
+    "BUZZ": "#FFAA52", "MORNING": "#FFAF63",
     "SPORTS": "#60ACFF", "TECH & AI": "#CB9AFF", "WORLD NEWS": "#FF6868",
     "TRENDING FILM": "#FFCB62", "TAMIL CINEMA": "#FFCB62", "FIRST LOOK": "#FFCB62",
     "BOX OFFICE": "#92E9AA", "OTT WATCH": "#C4A2FF",
@@ -1191,6 +1210,7 @@ STREAM_TERMS = ("ott","netflix","prime video","jiohotstar","streaming","zee5","s
 AMOUNT = re.compile(r"(?<!\w)(?:(?:₹|RS\.?|INR)\s*)?\d[\d,]*(?:\.\d+)?\s*(?:CRORES?|CR|LAKHS?|MILLION|BILLION)\b",re.I)
 
 def section(it):
+    if it.get("cinema_kind")=="buzz": return "BUZZ"
     if it["category"] in EXTRA_TAGS: return EXTRA_TAGS[it["category"]]
     if it.get("breakout"): return "TRENDING FILM"
     title=it["title"]
@@ -1267,6 +1287,66 @@ def balanced_lines(draw, text):
     return None
 
 
+# Choose a single phrase already present in the final headline. Use the same
+# character range for the review record and the coloured text on the card.
+HIGHLIGHTS = (
+    ("PUBLIC ALERT", ("red alert", "orange alert", "flood warning", "cyclone warning",
+                      "heavy rain", "school holiday", "weather warning")),
+    ("TAMIL NADU CHENNAI", ("traffic diversions", "power cut", "water supply", "school holiday",
+                            "metro rail", "chennai metro", "deadline", "rain alert", "flight delays",
+                            "tamil nadu", "chennai", "cmrl")),
+    ("SPORTS", ("world record", "hat-trick", "century", "wickets", "world cup", "gold medal",
+                "champions league", "semi-final", "final", "csk", "ipl", "india")),
+    ("TECH & AI", ("artificial intelligence", "chatgpt", "openai", "whatsapp", "instagram",
+                   "anthropic", "google", "gemini", "android", "iphone", "apple", "meta ai", "ai")),
+    ("WORLD NEWS", ("ceasefire", "earthquake", "peace talks", "climate change", "space mission",
+                    "election", "nasa", "united nations", "india")),
+)
+CINEMA_WORDS = ("first look", "release date", "in talks", "ott release", "box office", "teaser",
+                "trailer", "sequel", "cameo", "shooting", "streaming", "netflix", "prime video",
+                "ott", "release", "glimpse", "cast")
+
+
+def highlight_span(text, style):
+    if style == "MORNING":
+        return None
+    amount = AMOUNT.search(text)
+    if amount:
+        return amount.span()
+    if style in ("PUBLIC ALERT","TAMIL NADU","CHENNAI","SPORTS","TECH & AI","WORLD NEWS"):
+        terms = next(words for category,words in HIGHLIGHTS if style in category)
+    else:
+        terms = CINEMA_WORDS
+    for term in terms:
+        hit = re.search(r"(?<!\w)"+re.escape(term)+r"(?!\w)", text, re.I)
+        if hit:
+            return hit.span()
+    number = re.search(r"(?<!\w)(?:₹|\$)?\d[\d,]*(?:\.\d+)?(?:%|\s?(?:KM|HOURS|DAYS|RUNS|WICKETS))?(?!\w)", text)
+    if number:
+        return number.span()
+    tokens = list(re.finditer(r"[^\W_]+(?:[-’'][^\W_]+)*", text))
+    skip = STOP_WORDS | {"amid","how","why","what","where","will","when","while","after","before",
+                         "gets","becomes","says","saying","should","reportedly","rumoured","rumored"}
+    word = next((m for m in tokens if len(m[0])>=4 and m[0].casefold() not in skip),None)
+    return (word or tokens[0]).span() if tokens else None
+
+
+def draw_headline(draw, lines, font, left, first, step, style):
+    # Use the full line for kerning. Paint only intersecting spans, even across wraps.
+    span = highlight_span(" ".join(lines), style)
+    accent = "#FFCB62" if style=="ANNOUNCEMENT" else PALETTE[style]
+    cursor = 0
+    for n,line in enumerate(lines):
+        y = first+n*step+font.getbbox("H")[3]-font.getbbox("H")[1]
+        draw.text((left,y),line,font=font,anchor="ls",fill="#FAFBFE",stroke_width=1)
+        if span:
+            lo, hi = max(0,span[0]-cursor), min(len(line),span[1]-cursor)
+            if lo < hi:
+                dx = draw.textlength(line[:lo+1],font=font)-draw.textlength(line[lo],font=font)
+                draw.text((left+dx,y),line[lo:hi],font=font,anchor="ls",fill=accent,stroke_width=1)
+        cursor += len(line)+1
+
+
 def render_news_card(run_stamp,index,headline,verified_img,style="TAMIL CINEMA"):
     folder="preview_cards" if DRY_RUN else OUTPUT_DIR
     os.makedirs(folder, exist_ok=True)
@@ -1289,14 +1369,7 @@ def render_news_card(run_stamp,index,headline,verified_img,style="TAMIL CINEMA")
     draw.text((left+92,badge_y),label,anchor="lm",font=label_font,fill=colour)
     rule=left+114+round(draw.textlength(label,font=label_font))
     draw.line((rule,badge_y,rule+82,badge_y),fill=colour,width=3)
-    for n,line in enumerate(lines):
-        # Common baselines avoid jumps between lines with and without punctuation.
-        y=first+n*step+font.getbbox("H")[3]-font.getbbox("H")[1]
-        draw.text((left,y),line,font=font,anchor="ls",fill="#FAFBFE",stroke_width=1)
-        if style=="BOX OFFICE":
-            for m in AMOUNT.finditer(line):
-                dx=draw.textlength(line[:m.start()],font=font)
-                draw.text((left+dx,y),m.group(),font=font,anchor="ls",fill=colour,stroke_width=1)
+    draw_headline(draw,lines,font,left,first,step,style)
 
     final_img = Image.alpha_composite(base, overlay).convert("RGB")
     filename = f"starboy_{run_stamp}_card_{index}.jpg"
@@ -1320,9 +1393,9 @@ def photo_for_story(item):
                 article = scrape_article(dict(article, image_candidates=article.get("image_candidates") or []))
             if (article.get("blocked") or not is_within_max_age(article.get("published_dt"),item.get("max_age",36))
                 or is_blocked_content(article["url"],article["title"],article.get("body") or "")
-                or matches(article["title"], LOW_SIGNAL)):
+                or matches(article["title"], excluded_terms(item))):
                 continue
-        for url in (article.get("image_candidates") or [])[:5]:
+        for url in (article.get("image_candidates") or [])[:6]:
             img = fetch_verified_image([url])
             if img is None:
                 continue
@@ -1393,6 +1466,8 @@ def audience_score(it):
         signal=it["breakout"]
         reason="India Trends" if signal["india_trends"] else "Tamil-market coverage"
         it["review_reason"]=f"{reason} • {len(signal['publishers'])} publishers in 12h"
+    if kind=="BUZZ":
+        it["review_reason"]="Unconfirmed cinema report • verify before approval"
     it["audience_signals"]=parts
     return sum(parts.values())
 
@@ -1402,7 +1477,7 @@ def review_queue(scored):
     tiers=[[],[]]
     for it in scored:
         title=it["title"]
-        if matches(title,LOW_SIGNAL) or it.get("blocked"): continue
+        if matches(title,excluded_terms(it)) or it.get("blocked"): continue
         if it["category"]=="TAMIL_NADU" and not matches(title,LOCAL+POLITICS) and not matches(title,LIFE):
             continue
         strong=has_story_hook(it)
@@ -1412,6 +1487,8 @@ def review_queue(scored):
             strong=True
         if it["category"] in EXTRA_TAGS and it["editorial_score"]>=25 and (strong or len(it.get("body",""))>=65):
             tiers[0 if strong else 1].append(it)
+        elif it.get("cinema_kind") in ("buzz","denial"):
+            tiers[1].append(it)
         elif it.get("breakout"):
             tiers[0].append(it)
         elif it["category"]=="KOLLYWOOD_VIRAL" and strong and it["editorial_score"]<30 and len(it.get("body",""))>=65:
@@ -1434,19 +1511,20 @@ def send_telegram_card(index: int, draft: dict[str, Any]) -> bool:
         print("⚠️ Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID.")
         return False
 
-    caption = (
-        f"📰 NEWS #{index} | [{draft['tag']}] • REVIEW\n\n"
-        f"Audience fit {draft['audience_score']}/100 (estimate) • {draft['review_reason']}\n\n"
-        f"{draft['summary'][:190]}\n\n"
-        f"📝 CAPTION\n{draft['caption'][:475]}\n\n"
-        f"{draft['hashtags'][:150]}\n\n"
-        f"🔎 {get_domain(draft['source_url'])[:65]} • Check facts and image rights."
-    )
-    caption = caption.encode("utf-16-le")[:2040].decode("utf-16-le",errors="ignore")
-
     if draft.get("engine") == "MORNING":
         caption = (f"☀️ MORNING #{index} • REVIEW\n\n{draft['caption']}\n\n"
                    f"{draft['hashtags']}\n\nOriginal STAR BOY message and artwork.")
+    else:
+        caption = (
+            f"📰 NEWS #{index} | [{draft['tag']}] • REVIEW\n\n"
+            f"Audience fit {draft['audience_score']}/100 (estimate) • {draft['review_reason']}\n\n"
+            f"{draft['summary'][:190]}\n\n"
+            f"📝 CAPTION\n{draft['caption'][:475]}\n\n"
+            f"{draft['hashtags'][:150]}\n\n"
+            f"🔎 {get_domain(draft['source_url'])[:65]} • Check facts and image rights."
+        )
+        caption = caption.encode("utf-16-le")[:2040].decode("utf-16-le",errors="ignore")
+
     reply_markup = {
         "inline_keyboard": [
             [
@@ -1580,6 +1658,30 @@ def discover(engine, trends):
     return items
 
 
+def excluded_terms(item):
+    if item.get("cinema_kind") in ("buzz","denial"):
+        return tuple(t for t in LOW_SIGNAL if t not in cinema.UNCERTAIN)
+    return LOW_SIGNAL
+
+
+def review_copy(item):
+    """Keep the source's question, denial or qualification intact for private review."""
+    source = get_domain(item["url"]).removeprefix("www.")
+    title = normalize_text(item["title"])
+    if (not source or source in ("google.com","news.google.com") or not 18<=len(title)<=150
+            or not is_within_max_age(item.get("published_dt"),cinema.hours)
+            or item.get("blocked") or is_blocked_content(item["url"],title,item.get("body",""))
+            or matches(title,excluded_terms(item))):
+        return None
+    buzz = item.get("cinema_kind")=="buzz"
+    label = "BUZZ • Unconfirmed" if buzz else "Source review"
+    prefix = label + "\n" if buzz else ""
+    tags = "#CinemaBuzz #StarBoyNews" if buzz else "#Cinema #StarBoyNews"
+    return dict(headline=clean_headline(title),summary=f"{label} • {source}",
+                caption=f"{prefix}{title}\nSource: {source}",
+                hashtags=tags,source_draft=True,format_hint="NEWS_CARD",angle="Check the original report before approval")
+
+
 def eligible(engine, item, history, scraped=False):
     title, url = item["title"], item["url"]
     dated = item.get("published_dt")
@@ -1591,7 +1693,16 @@ def eligible(engine, item, history, scraped=False):
         return "unresolved URL"
     if item.get("blocked") or is_blocked_content(url, title, item.get("body", "")):
         return "blocked"
-    if matches(title, LOW_SIGNAL + ("bigg boss", "liquor rush", "liquor sales", "relationship rumours",
+    if engine is cinema:
+        kind = cinema.classify(item,sys.modules[__name__])
+        if kind == "exclude":
+            return "unsupported speculation"
+        if kind == "news" and item.get("cinema_kind")=="buzz":
+            kind = "buzz"
+        item["cinema_kind"] = kind
+        if scraped and kind=="buzz" and (not item.get("article_read") or len(item.get("body",""))<45):
+            return "unread speculation"
+    if matches(title, excluded_terms(item) + ("bigg boss", "liquor rush", "liquor sales", "relationship rumours",
                                    "dating report", "anticipatory bail", "preventive detention", "possession of ganja")):
         return "low signal"
     if not engine.accepts(item, sys.modules[__name__]):
@@ -1650,7 +1761,7 @@ def independent_queues(history, engines):
 
 
 def editor_picks(records):
-    ordered = sorted(records, key=lambda d: (-d["audience_score"], -d["editorial_score"], d["index"]))
+    ordered = sorted((d for d in records if d["tag"]!="BUZZ" and not d.get("editorial_skip")), key=lambda d: (-d["audience_score"], -d["editorial_score"], d["index"]))
     for rank, draft in enumerate(ordered[:5], 1):
         draft["editor_rank"] = rank
     return ordered[:5]
@@ -1659,7 +1770,7 @@ def editor_picks(records):
 def recap(records, engines):
     counts = Counter(d["engine"] for d in records)
     picks = editor_picks(records)
-    lines = ["STAR BOY • Editor’s Top " + str(len(picks))]
+    lines = ["STAR BOY • Editor’s Top " + str(len(picks)) if picks else "STAR BOY • Manual review"]
     lines.extend(f"{d['editor_rank']}. #{d['index']} [{d['tag']}] {d['headline']}" for d in picks)
     lines += ["", " • ".join(f"{e.label} {counts[e.key]}/{e.limit}" for e in engines),
               "Review the original cards before approving. Scores are estimates."]
@@ -1667,7 +1778,7 @@ def recap(records, engines):
 
 
 def main():
-    print("STAR BOY v4 | Five news engines and one daily morning card")
+    print("STAR BOY v4.1 | Five news engines and one daily morning card")
     if not DRY_RUN and not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID):
         raise SystemExit("Missing Telegram configuration")
     if not DRY_RUN:
@@ -1738,15 +1849,24 @@ def main():
                 if any((signature^old).bit_count()<=4 for old in used_photos):
                     stats[desk+" repeated photo"]+=1
                     continue
-                editorial = rewrite_with_groq(item,groq_models) if groq_models and len(item.get("body","")) >= 65 else None
+                manual = item.get("cinema_kind") in ("buzz","denial")
+                editorial = None
+                if not manual and groq_models and len(item.get("body",""))>=65:
+                    editorial = rewrite_with_groq(item,groq_models)
                 if item.get("editorial_skip"):
                     stats[desk+" editorial skip"]+=1
-                    continue
-                if editorial is None:
+                    if engine is not cinema or not item.get("article_read"):
+                        continue
+                    manual = True
+                    item["review_reason"]="AI skipped • review the publisher's wording"
+                if manual:
+                    editorial = review_copy(item)
+                elif editorial is None:
                     editorial = source_card(item)
                 if editorial is None:
+                    stats[desk+" no usable copy"]+=1
                     continue
-                if item.get("breakout"):
+                if item.get("breakout") and not manual:
                     if matches(" ".join(editorial[k] for k in ("headline","summary","caption")),("kollywood","tamil cinema")):
                         editorial=source_card(item)
                         if not editorial: continue
@@ -1780,7 +1900,12 @@ def main():
                     "image_path":img_path,"image_url":f"{GITHUB_RAW_BASE}/{os.path.basename(img_path)}",
                     "status":"PENDING","created_at":datetime.now(timezone.utc).isoformat()
                 }
+                accent = highlight_span(headline,style)
+                if accent:
+                    draft["highlight"]=headline[slice(*accent)]
                 if desk=="KOLLYWOOD_VIRAL":
+                    draft["editorial_skip"]=bool(item.get("editorial_skip"))
+                    draft["unconfirmed"]=style=="BUZZ"
                     draft["cinema_scope"]="TRENDING_FILM" if item.get("breakout") else "KOLLYWOOD"
                     draft["trend_evidence"]=item.get("breakout")
                 sent=DRY_RUN or send_telegram_card(idx,draft)

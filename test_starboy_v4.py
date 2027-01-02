@@ -134,3 +134,62 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(len(choices),1)
                 self.assertLessEqual(choices[0]["audience_score"],100)
                 self.assertIn(sb.section(choices[0]),sb.PALETTE)
+
+    def test_buzz(self):
+        history = {"seen":set(),"titles":[],"films":{}}
+        def check(title,read=True,engine=sb.cinema):
+            item=story(title)
+            item["article_read"]=read
+            return sb.eligible(engine,item,history,True),item
+        for t in ("Suriya reportedly joins new Tamil film",
+                  "Hindi release on the cards for Irandu Vaanam?",
+                  "Rajinikanth rumoured to join the cast of a new film"):
+            reason,it=check(t)
+            if t.startswith("Hindi"):
+                it["url"]="https://www.cinemaexpress.com/tamil/news/2027/Jan/02/irandu-vaanam"
+                reason=sb.eligible(sb.cinema,it,history,True)
+            self.assertIsNone(reason)
+            self.assertEqual(sb.section(it),"BUZZ")
+            self.assertIn("Unconfirmed",sb.review_copy(it)["caption"])
+            self.assertTrue(sb.review_queue(sb.ranked_items([it])))
+        self.assertTrue(check("Tamil film star reportedly dating a director")[0])
+        self.assertTrue(check("Tamil film casting rumours surface",False)[0])
+        self.assertTrue(check("Chennai Metro reportedly extends timings",engine=sb.local)[0])
+        self.assertNotEqual(sb.section(check("Tamil film director denies casting rumours")[1]),"BUZZ")
+        self.assertEqual(sb.editor_picks([{"tag":"BUZZ"}]),[])
+
+    def test_highlight(self):
+        for tag,text,phrase in (("SPORTS","INDIA TAKES WORLD CUP TITLE","WORLD CUP"),
+                                ("WORLD NEWS","NASA LAUNCHES A NEW MISSION","NASA"),
+                                ("TECH & AI","WHATSAPP INTRODUCES NEW FEATURES","WHATSAPP"),
+                                ("CHENNAI","NEW TRAFFIC DIVERSIONS ON SUNDAY","TRAFFIC DIVERSIONS"),
+                                ("BUZZ","IS A SEQUEL IN THE WORKS?","SEQUEL"),
+                                ("BOX OFFICE","NEW FILM CROSSES ₹100 CRORE","₹100 CRORE")):
+            self.assertEqual(text[slice(*sb.highlight_span(text,tag))],phrase)
+        for style in sb.PALETTE:
+            if style!="MORNING":
+                self.assertTrue(sb.highlight_span("SOMETHING NEW TODAY",style))
+
+    def test_morning_telegram_format(self):
+        card=sb.morning.create(DAY,"test",sb)
+        with patch.object(sb.requests,"post") as post:
+            post.return_value.status_code=200
+            post.return_value.json.return_value={"ok":True,"result":{"message_id":123}}
+            self.assertTrue(sb.send_telegram_card(1,card))
+            self.assertIn("MORNING",post.call_args.kwargs["data"]["caption"])
+
+    def test_buzz_delivery(self):
+        item=story("Suriya reportedly joins the cast of a new Tamil film")
+        item.update(article_read=True)
+        photo=sb.Image.new("RGB",(640,480)),item["url"],item["url"],876452871
+        with patch.dict(os.environ,{"STARBOY_ENGINE":"KOLLYWOOD_VIRAL"}),patch.object(
+                sb,"collect_trends_candidates",return_value=[]),patch.object(sb,"discover",return_value=[item]),patch.object(
+                sb,"scrape_article",side_effect=lambda x:x),patch.object(sb,"photo_for_story",return_value=photo),patch.object(
+                sb,"discover_groq_models",return_value=["mock"]),patch.object(sb,"rewrite_with_groq") as rewrite,patch.object(
+                sb,"send_telegram_card",return_value=True),patch.object(sb,"send_status"):
+            cards=sb.main()
+        self.assertEqual(cards[0]["tag"],"BUZZ")
+        self.assertEqual(cards[0]["status"],"PENDING")
+        self.assertNotIn("editor_rank",cards[0])
+        self.assertTrue(cards[0]["highlight"])
+        rewrite.assert_not_called()
