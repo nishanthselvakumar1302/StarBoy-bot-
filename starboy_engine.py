@@ -152,6 +152,7 @@ BLOCKED_KEYWORDS = [
 ]
 
 BAD_IMAGE_URL_TOKENS = [
+    "/theme/images/", "/default/", "default-share",
     "logo",
     "favicon",
     "sprite",
@@ -574,7 +575,7 @@ def scrape_article(item: dict[str, Any]) -> dict[str, Any]:
             parser.og_image,
             parser.twitter_image,
             item.get("image_url", ""),
-            *parser.candidate_images[:3],
+
         ]
         clean_imgs = []
         for u in img_candidates:
@@ -793,7 +794,7 @@ def parse_llm_json(raw_text: str) -> dict[str, Any] | None:
 
 def fallback_editorial(item: dict[str, Any]) -> dict[str, Any] | None:
     # A service error allows a research link only, never an auto-approved draft.
-    print(f"⚠️ Groq produced no usable editorial draft; skipped: {item.get('title','')[:90]}")
+    print(f"⚠️ Groq unavailable, checking source card: {item.get('title','')[:90]}")
     return None
 
 def rewrite_with_groq(item: dict[str, Any], models: list[str]) -> dict[str, Any] | None:
@@ -912,63 +913,26 @@ def load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFo
 
 
 def build_card_canvas(verified_img: Image.Image) -> tuple[Image.Image, int, int, int]:
-    """
-    Adaptive Pubity canvas:
-    - Wide 16:9 / split-screen photos (ratio > 1.25): 1080x1080 with full uncropped width
-      flush at the top and bottom 30% feathered smoothly into pure obsidian black
-      (no sliced faces, no floating box seam, no empty vertical gap).
-    - Portrait / square photos: Full-bleed 1080x1350 (4:5) with top-safe head framing.
-    Returns (rgba_canvas, card_w, card_h, photo_bottom_y).
-    """
+    """Square SB card with a photo above the black headline panel."""
+    from PIL import ImageOps
     img = verified_img.convert("RGB")
-    src_ratio = img.width / max(img.height, 1)
+    card_w = card_h = 1080
+    canvas = Image.new("RGBA", (1080,1080), (8,10,15,255))
+    fg_w, fg_h = 1080, 608
+    fg = ImageOps.fit(img, (fg_w,fg_h), method=Image.Resampling.LANCZOS,
+                      centering=(0.5,0.28)).convert("RGBA")
+    # Smoothly feather the bottom 30% of the wide photo into pure obsidian black
+    fade_h = max(110, int(fg_h * 0.30))
+    mask = Image.new("L", (fg_w, fg_h), 255)
+    mask_draw = ImageDraw.Draw(mask)
+    for i in range(fade_h):
+        y = fg_h - fade_h + i
+        alpha = int(255 * ((1.0 - (i / max(1, fade_h - 1))) ** 1.65))
+        mask_draw.line([(0, y), (fg_w, y)], fill=alpha)
+    fg.putalpha(mask)
 
-    if src_ratio > 1.25:
-        card_w, card_h = 1080, 1080
-        canvas = Image.new("RGBA", (card_w, card_h), (8, 10, 15, 255))
-
-        # Only trim extreme ultra-panoramic banners (> 2.1:1) slightly; keep 16:9 & 2:1 uncropped
-        if src_ratio > 2.1:
-            target_w_crop = int(img.height * 2.1)
-            left = (img.width - target_w_crop) // 2
-            img = img.crop((left, 0, left + target_w_crop, img.height))
-            src_ratio = img.width / max(img.height, 1)
-
-        fg_w = card_w
-        fg_h = min(card_h, max(1, int(card_w / src_ratio)))
-        fg = img.resize((fg_w, fg_h), Image.Resampling.LANCZOS).convert("RGBA")
-
-        # Smoothly feather the bottom 30% of the wide photo into pure obsidian black
-        fade_h = max(110, int(fg_h * 0.30))
-        mask = Image.new("L", (fg_w, fg_h), 255)
-        mask_draw = ImageDraw.Draw(mask)
-        for i in range(fade_h):
-            y = fg_h - fade_h + i
-            alpha = int(255 * ((1.0 - (i / max(1, fade_h - 1))) ** 1.65))
-            mask_draw.line([(0, y), (fg_w, y)], fill=alpha)
-        fg.putalpha(mask)
-
-        canvas.alpha_composite(fg, (0, 0))
-        return canvas, card_w, card_h, fg_h
-
-    # Portrait or square -> Full-bleed 1080x1350
-    card_w, card_h = 1080, 1350
-    dst_ratio = card_w / card_h
-    if src_ratio > dst_ratio:
-        new_h = card_h
-        new_w = int(card_h * src_ratio)
-        resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        left = (new_w - card_w) // 2
-        cropped = resized.crop((left, 0, left + card_w, card_h))
-    else:
-        new_w = card_w
-        new_h = int(card_w / src_ratio)
-        resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        top = int((new_h - card_h) * 0.08)
-        cropped = resized.crop((0, top, card_w, top + card_h))
-
-    return cropped.convert("RGBA"), card_w, card_h, card_h
-
+    canvas.alpha_composite(fg, (0, 0))
+    return canvas, card_w, card_h, fg_h
 
 def wrap_centered_lines(
     draw: ImageDraw.ImageDraw,
@@ -1011,44 +975,15 @@ def render_news_card(
     overlay = Image.new("RGBA", (card_w, card_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
 
-    # Full-bleed portrait cards get a smooth obsidian lower gradient for headline contrast
-    if card_h == 1350:
-        fade_start = int(card_h * 0.48)
-        for y in range(fade_start, card_h):
-            progress = (y - fade_start) / max(1, card_h - fade_start)
-            alpha = int(min(248, (progress ** 1.55) * 248))
-            draw.line([(0, y), (card_w, y)], fill=(8, 10, 15, alpha))
-    else:
-        # Subtle protective lower-edge shade on 1080x1080 wide cards
-        fade_start = max(0, photo_bottom_y - 160)
-        for y in range(fade_start, card_h):
-            progress = (y - fade_start) / max(1, card_h - fade_start)
-            alpha = int(min(245, (progress ** 1.35) * 245))
-            draw.line([(0, y), (card_w, y)], fill=(8, 10, 15, alpha))
-
-    # Dynamic font sizing so 2-3 line headlines look punchy and 4-line headlines fit cleanly
     headline_clean = headline.upper()
-    headline_font = load_font(60, bold=True)
-    line_height = 72
-    lines = wrap_centered_lines(draw, headline_clean, headline_font, card_w - 110, max_lines=5)
-    if len(lines) >= 4:
-        headline_font = load_font(52, bold=True)
-        line_height = 64
-        lines = wrap_centered_lines(draw, headline_clean, headline_font, card_w - 110, max_lines=4)
-
-    total_text_h = len(lines) * line_height
-    sb_gap = 52
-
-    if card_h == 1080:
-        # Balance the SB + headline block snugly in the dark zone below the feathered photo
-        zone_top = max(int(card_h * 0.50), photo_bottom_y - 45)
-        zone_bottom = card_h - 54
-        block_h = sb_gap + total_text_h
-        sb_y = zone_top + max(0, (zone_bottom - zone_top - block_h) // 2) + 14
-        text_start_y = sb_y + sb_gap
-    else:
-        text_start_y = card_h - 92 - total_text_h
-        sb_y = text_start_y - sb_gap
+    for size in range(54, 25, -2):
+        headline_font = load_font(size, bold=True)
+        lines = wrap_centered_lines(draw, headline_clean, headline_font, card_w-110, max_lines=60)
+        if len(lines) <= 4 and all(draw.textlength(line, font=headline_font) <= card_w-110 for line in lines):
+            break
+    line_height = size + 12
+    sb_y = 608 + (472 - len(lines)*line_height - 52)//2
+    text_start_y = sb_y + 52
 
     # Clean "——— SB ———" Pubity brand divider
     sb_font = load_font(28, bold=True)
@@ -1085,12 +1020,12 @@ def original_text_background(category: str) -> Image.Image:
     colors={"KOLLYWOOD_VIRAL":(176,112,45),"WORLD_CINEMA":(147,84,166),"TAMIL_NADU":(34,120,141),
             "INDIA_WORLD":(66,87,143),"SPORTS":(42,125,76),"CHENNAI_LIFE":(25,133,132),"MEMES_WHOLESOME":(155,65,106)}
     color=colors.get(category,(75,85,110))
-    img=Image.new("RGB",(1080,1080),(13,15,23));d=ImageDraw.Draw(img)
+    img=Image.new("RGB",(1080,608),(13,15,23));d=ImageDraw.Draw(img)
     for r in range(920,80,-34):
         blend=0.12+0.63*(920-r)/840
         shade=tuple(int(13*(1-blend)+c*blend) for c in color)
         d.ellipse((540-r//2,335-r//2,540+r//2,335+r//2),fill=shade)
-    d.text((540,335),"STAR BOY",font=load_font(68,True),fill=(245,245,245),anchor="mm")
+    d.text((540,272),CATEGORY_TAGS[category][0],font=load_font(68,True),fill=(245,245,245),anchor="mm")
     return img
 
 def send_telegram_card(index: int, draft: dict[str, Any]) -> bool:
@@ -1099,13 +1034,13 @@ def send_telegram_card(index: int, draft: dict[str, Any]) -> bool:
         return False
 
     caption = (
-        f"#{index} | {draft.get('tag','NEWS')} | REVIEW SOURCES\n"
-        f"Score: {draft.get('editorial_score','?')} | {draft.get('format_hint','NEWS_CARD')}\n"
-        f"{draft.get('source_url','')}\n"
-        f"{draft.get('image_rights_status','Check image rights.')}\n\n"
-        f"{draft.get('summary','')}\n\n"
-        f"{draft.get('caption','')}\n{draft.get('hashtags','')}"
-    ).encode("utf-16-le")[:2040].decode("utf-16-le",errors="ignore")
+        f"🔥 #{index} | [{draft['tag']}] • REVIEW\n\n"
+        f"{draft['summary'][:220]}\n\n"
+        f"📝 CAPTION\n{draft['caption'][:475]}\n\n"
+        f"{draft['hashtags'][:150]}\n\n"
+        f"🔎 {get_domain(draft['source_url'])[:65]} • Check facts and image rights."
+    )
+    caption = caption.encode("utf-16-le")[:2040].decode("utf-16-le",errors="ignore")
 
     reply_markup = {
         "inline_keyboard": [
@@ -1116,6 +1051,8 @@ def send_telegram_card(index: int, draft: dict[str, Any]) -> bool:
         ]
     }
 
+    if draft["source_url"].startswith(("https://","http://")) and len(draft["source_url"]) < 900:
+        reply_markup["inline_keyboard"].insert(0,[{"text":"🔗 Read source","url":draft["source_url"]}])
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendPhoto"
     img_path = draft.get("image_path", "")
 
@@ -1163,32 +1100,42 @@ def select_prioritized_queue(items: list[dict[str, Any]], limit: int = MAX_SCRAP
             queue.append(buckets[it["category"]].pop(0))
     return queue
 
-def research_shortlist(scored, recent):
-    """Independent human review queue. Never turn an editorial skip into a card."""
-    candidates = []
-    for it in scored:
-        url, title = it["url"], it["title"]
-        if (it.get("blocked") or not is_within_max_age(it.get("published_dt"))
-                or canonical_url(url) in recent or len(url) >= 600
-                or get_domain(url) in ("news.google.com", "google.com")
-                or is_blocked_content(url, title, it.get("body", ""))
-                or matches(title, LOW_SIGNAL + ("rumours", "rumors", "dating", "alleged", "reportedly"))):
-            continue
-        if it["editorial_score"] < MIN_EDITORIAL_SCORE or not has_story_hook(it):
-            continue
-        candidates.append(it)
-    priority = {"KOLLYWOOD_VIRAL": 0, "CHENNAI_LIFE": 1, "TAMIL_NADU": 2}
-    candidates.sort(key=lambda it: (priority.get(it["category"], 3), -it["editorial_score"]))
-    return candidates[:3]
+def source_card(it):
+    """Make a private review draft from a screened publisher story without inventing details."""
+    url, title, desk = it["url"], normalize_text(it["title"]), it["category"]
+    if (it.get("blocked") or not is_within_max_age(it.get("published_dt"))
+            or not 18 <= len(title) <= 150 or not re.search("[a-zA-Z]", title)
+            or get_domain(url) in ("news.google.com","google.com")
+            or is_blocked_content(url,title,it.get("body",""))
+            or matches(title, LOW_SIGNAL + ("rumours","rumors","dating","alleged","reportedly"))):
+        return None
+    body = re.split(r"Subscribed with|Account subscription|Sign in to|Subscribe to|Also read|Read more",
+                    normalize_text(it.get("body","")), maxsplit=1, flags=re.I)[0].strip()
+    lead = re.split(r"(?<=[!?])\s+|(?<!\b[A-Z]\.)(?<=\.)\s+",body,maxsplit=1)[0]
+    summary = lead if 42 <= len(lead) <= 200 else title
+    tags, question = {
+        "KOLLYWOOD_VIRAL": ("#Kollywood #TamilCinema", "Indha padam unga watchlist-la irukka?"),
+        "WORLD_CINEMA": ("#Cinema #MovieNews", "Would you watch this on the big screen?"),
+        "TAMIL_NADU": ("#TamilNadu #TNNews", "What would this mean for your district?"),
+        "CHENNAI_LIFE": ("#Chennai #NammaChennai", "What should more people in Chennai know about this?"),
+        "SPORTS": ("#Sports #SportsNews", "Which moment stood out to you?"),
+        "MEMES_WHOLESOME": ("#InternetCulture #TamilCommunity", "Who would you share this with?"),
+        "INDIA_WORLD": ("#India #WorldNews", "Which detail caught your attention?"),
+    }[desk]
+    if matches(title, ("single-shot","single shot")):
+        question = "One actor, one continuous shot. Would you watch it in theatres?"
+    elif matches(title, ("award","honour")):
+        question = "Who else in your community deserves recognition?"
+    elif matches(title, ("metro","bus","train")):
+        question = "How would this change your commute?"
+    return {"tag": CATEGORY_TAGS[desk][0], "headline":title.upper(), "summary":summary,
+            "caption":title+"\n\n"+question, "hashtags":tags+" #StarBoyNews",
+            "angle":"Publisher lead for manual review", "format_hint":"NEWS_CARD",
+            "source_draft":True}
 
 
-def send_research_links(items):
-    if items:
-        lines = ["STAR BOY | Research only • No approved drafts. Check facts and sources before use."]
-    else:
-        lines = ["STAR BOY | Manual run complete. Telegram connected. No new review cards or research links this run."]
-    for it in items:
-        lines.append(f"{CATEGORY_TAGS[it['category']][0]} • {it['title'][:160]}\n{it['url']}")
+def send_empty_status():
+    lines = ["STAR BOY | Manual run complete. No new eligible cards this run."]
     try:
         response = requests.post(
             f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
@@ -1196,7 +1143,7 @@ def send_research_links(items):
                   "disable_web_page_preview": "true"}, timeout=25)
         if response.status_code == 200 and response.json().get("ok"):
             print("Telegram accepted sendMessage.")
-            return items
+            return
         hint = {400: "Check chat ID and whether the chat has started the bot.",
                 401: "Check the bot token.", 403: "Check bot membership and posting permissions.",
                 429: "Telegram rate limit."}.get(response.status_code, "Check Telegram settings.")
@@ -1206,7 +1153,7 @@ def send_research_links(items):
 
 
 def main() -> None:
-    print("STAR BOY v2.2 | publisher-first discovery + Telegram review")
+    print("STAR BOY v2.3 | publisher-first discovery + Telegram review")
     if not DRY_RUN and not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID):
         raise SystemExit("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID in Actions secrets")
     if not DRY_RUN:
@@ -1257,7 +1204,8 @@ def main() -> None:
     scored=ranked_items(story_cluster(scraped))
     good=[it for it in scored if it["editorial_score"]>=MIN_EDITORIAL_SCORE and len(it.get("body",""))>=65
           and has_story_hook(it)]
-    work_queue=select_prioritized_queue(good,len(good))
+    eligible = [it for it in scored if it["editorial_score"] >= MIN_EDITORIAL_SCORE and has_story_hook(it)]
+    work_queue = select_prioritized_queue(eligible, len(eligible))
     print(f"After scrape: {len(scored)} unique dated stories; {len(good)} meet editorial score >= {MIN_EDITORIAL_SCORE}")
     for it in ranked_items(good)[:20]:
         print(f"{it['editorial_score']:5.1f} [{it['category']}] {it['title'][:100]} ({it['score_reason']}) {it['url']}")
@@ -1268,7 +1216,7 @@ def main() -> None:
     failed=False
     recent=history_data.get("research_urls",[])
     if work_queue and not groq_models:
-        print("Groq unavailable. Using research links only.")
+        print("Groq unavailable. Using source-based review cards.")
     print(f"Groq models: {groq_models[:3]}")
     stamp=datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     batch_records=[]; used_final_titles=[]; used_story_titles=[]; desk_counts=Counter(); domain_counts=Counter()
@@ -1288,8 +1236,15 @@ def main() -> None:
             dom=source_ref(item) or get_domain(item["url"])
             if domain_counts[dom]>=MAX_PER_PUBLISHER:continue
             if is_similar_title(item["title"],used_story_titles):continue
-            editorial=rewrite_with_groq(item,groq_models)
-            if editorial is None:continue
+            editorial = rewrite_with_groq(item,groq_models) if groq_models and len(item.get("body","")) >= 65 else None
+            if editorial is None:
+                editorial = source_card(item)
+            if editorial is None:
+                continue
+            copy = editorial["caption"].strip()
+            if INSTAGRAM_HANDLE not in copy:
+                copy += f"\n\nFollow {INSTAGRAM_HANDLE} for Tamil Nadu and cinema updates ⚡"
+            editorial["caption"] = copy
             headline=editorial["headline"]
             if is_similar_title(headline,used_final_titles):continue
             img=None
@@ -1300,6 +1255,7 @@ def main() -> None:
             idx=len(batch_records)+1
             img_path=render_news_card(stamp,idx,headline,img)
             draft={
+                "source_draft":editorial.get("source_draft",False),
                 "index":idx,"category":LEGACY_CATEGORY.get(desk,desk),"editorial_desk":desk,
                 "verification_status":"REVIEW_REQUIRED","tag":editorial["tag"],
                 "headline":headline,"summary":editorial["summary"],"caption":editorial["caption"],
@@ -1329,16 +1285,10 @@ def main() -> None:
         save_json(HISTORY_FILE,{"urls":list(dict.fromkeys(history_urls))[-500:],"titles":seen_titles[-500:],"research_urls":recent})
         print(f"Saved {len(batch_records)} review drafts (not verified or published). Mix: {dict(desk_counts)}")
     elif not failed:
-        links = research_shortlist(scored, recent)
-        if links:
-            sent_links=send_research_links(links[:3])
-            recent.extend(canonical_url(it["url"]) for it in sent_links)
-            save_json(HISTORY_FILE,dict(history_data,research_urls=recent[-200:]))
-            print(f"Telegram delivered {len(sent_links)} research links, no approval cards.")
-        elif os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
-            send_research_links([])
+        if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
+            send_empty_status()
         else:
-            print("No new eligible publisher links. No Telegram request made.")
+            print("No new eligible cards this run.")
     if failed and batch_records:
         # Let the next Actions step persist the successfully delivered subset.
         print("::error::Partial Telegram failure. Only delivered drafts saved. Retry remaining stories next run.")
