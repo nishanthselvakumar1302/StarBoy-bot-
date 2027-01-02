@@ -1007,27 +1007,36 @@ def load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFo
     return ImageFont.load_default()
 
 
-def build_card_canvas(verified_img: Image.Image) -> tuple[Image.Image, int, int, int]:
-    """Square SB card with a photo above the black headline panel."""
+def build_card_canvas(verified_img, text_top):
+    """Keep more of the photograph visible on short stories."""
     from PIL import ImageOps
-    img = verified_img.convert("RGB")
-    card_w = card_h = 1080
-    canvas = Image.new("RGBA", (1080,1080), (8,10,15,255))
-    fg_w, fg_h = 1080, 608
-    fg = ImageOps.fit(img, (fg_w,fg_h), method=Image.Resampling.LANCZOS,
-                      centering=(0.5,0.28)).convert("RGBA")
-    # Smoothly feather the bottom 30% of the wide photo into pure obsidian black
-    fade_h = max(110, int(fg_h * 0.30))
-    mask = Image.new("L", (fg_w, fg_h), 255)
-    mask_draw = ImageDraw.Draw(mask)
-    for i in range(fade_h):
-        y = fg_h - fade_h + i
-        alpha = int(255 * ((1.0 - (i / max(1, fade_h - 1))) ** 1.65))
-        mask_draw.line([(0, y), (fg_w, y)], fill=alpha)
-    fg.putalpha(mask)
+    width = 1080
+    height = min(965, max(728, text_top + 145))
+    # Limit lateral crop on wide casts and split portraits.
+    height = min(height, max(637, round(1188 * verified_img.height / verified_img.width)))
+    photo = ImageOps.fit(verified_img.convert("RGB"), (width, height),
+                         method=Image.Resampling.LANCZOS, centering=(0.5, 0.28))
+    canvas = Image.new("RGB", (width, width), "#080B10")
+    # Fade into the type area. Darken the masthead separately.
+    ramp = Image.new("L", (1, height))
+    fade = min(text_top - 240, height - 195)
+    for y in range(height):
+        t = min(1, max(0, (y-fade)/(height-fade)))
+        shade = max(.60 * max(0, 1-y/210)**2, (t*t*(3-2*t))**0.8)
+        ramp.putpixel((0, y), round(255*(1-shade)))
+    canvas.paste(photo, (0,0), ramp.resize(photo.size))
+    return canvas.convert("RGBA")
 
-    canvas.alpha_composite(fg, (0, 0))
-    return canvas, card_w, card_h, fg_h
+
+def wordmark(draw):
+    # A compact four-point star and stacked wordmark, drawn at output resolution.
+    x,y=54,39
+    star=[(0,32),(21,25),(36,0),(33,25),(55,32),(30,39),(16,64),(19,39)]
+    draw.polygon([(x+a,y+b) for a,b in star],fill="white")
+    for row,name in enumerate(("STAR","BOY")):
+        draw.text((x+62,y+row*30),name,font=load_font(32,True),anchor="lt",fill="white",
+                  stroke_width=1,stroke_fill="white")
+
 
 # Section colours remain readable against the dark lower panel.
 PALETTE = {
@@ -1089,7 +1098,7 @@ def balanced_lines(draw, text):
     text=re.sub(r"\s+[–—-]\s+", " –~",text)
     words = AMOUNT.sub(lambda m:m.group().replace(" ","~"),text).split()
     words = [word.replace("~"," ") for word in words]
-    for size in range(62,25,-2):
+    for size in range(82,25,-2):
         font=load_font(size,True)
         widths=[draw.textlength(w,font=font) for w in words]
         gap=draw.textlength(" ",font=font)
@@ -1102,49 +1111,49 @@ def balanced_lines(draw, text):
                 if width>958:break
                 if start not in best:continue
                 cost,lines=best[start]
-                cost+=(958-width)**2
+                cost+=(958-width)**2 * (0.56 if end==len(words) else 1.0)
                 if words[start].startswith("– "):
-                    cost+=65000
-                if words[end-1] in ("A","THE","IN","TO","FOR","OF","WITH","AND","AT"):
+                    cost+=900000
+                if len(words[end-1])==1 or words[end-1] in ("A","THE","IN","TO","FOR","OF","WITH","AND","AT"):
                     cost+=40000
                 if end not in best or cost<best[end][0]:
                     best[end]=(cost,lines+[" ".join(words[start:end])])
         lines=best.get(len(words),(0,[]))[1]
-        if lines and len(lines)<=4 and len(lines)*(size+10)<=300 and all(draw.textlength(line,font=font)<=964 for line in lines):
-            return font,lines,size+10
+        if lines and len(lines)<=4 and len(lines)*(size+5)<=338 and all(draw.textlength(line,font=font)<=964 for line in lines):
+            return font,lines,size+5
     return None
 
 
 def render_news_card(run_stamp,index,headline,verified_img,style="TAMIL CINEMA"):
     folder="preview_cards" if DRY_RUN else OUTPUT_DIR
     os.makedirs(folder, exist_ok=True)
-    base, card_w, card_h, _ = build_card_canvas(verified_img)
-    overlay=Image.new("RGBA",base.size,(0,0,0,0))
+    overlay=Image.new("RGBA",(1080,1080),(0,0,0,0))
     draw=ImageDraw.Draw(overlay)
     colour=PALETTE[style]
     layout=balanced_lines(draw,headline.upper())
     if not layout: return None
     font,lines,step=layout
-    # SB badge and section name share a baseline between two fine rules.
-    label_font=load_font(26,True)
+    left=58
+    first=1014-(len(lines)-1)*step-font.getbbox("H")[3]+font.getbbox("H")[1]
+    badge_y=first-64
+    base=build_card_canvas(verified_img,badge_y)
+    wordmark(draw)
+    # Keep the SB badge and category colour in a single, left-aligned row.
+    label_font=load_font(28,True)
     label=" ".join(style)
-    label_w=draw.textlength(label,font=label_font)
-    left=round((1080-label_w-90)/2)
-    y=round(817-(len(lines)*step+70)/2)
-    draw.rounded_rectangle((left,y-21,left+64,y+21),radius=7,fill=colour)
-    draw.text((left+32,y),"SB",anchor="mm",font=load_font(27,True),fill="#080A0F")
-    draw.text((left+88,y),label,anchor="lm",font=label_font,fill=colour)
-    for a,b in ((left-143,left-24),(1080-left+24,1080-left+143)):
-        draw.line((a,y,b,y),fill=colour,width=2)
+    draw.rounded_rectangle((left,badge_y-23,left+70,badge_y+23),radius=7,fill=colour)
+    draw.text((left+35,badge_y),"SB",anchor="mm",font=load_font(29,True),fill="#080A0F")
+    draw.text((left+92,badge_y),label,anchor="lm",font=label_font,fill=colour)
+    rule=left+114+round(draw.textlength(label,font=label_font))
+    draw.line((rule,badge_y,rule+82,badge_y),fill=colour,width=3)
     for n,line in enumerate(lines):
-        yy=y+54+step/2+n*step
-        x=(1080-draw.textlength(line,font=font))/2
-        draw.text((x,yy),line,font=font,anchor="lm",fill="#FAFBFE")
+        # Common baselines avoid jumps between lines with and without punctuation.
+        y=first+n*step+font.getbbox("H")[3]-font.getbbox("H")[1]
+        draw.text((left,y),line,font=font,anchor="ls",fill="#FAFBFE",stroke_width=1)
         if style=="BOX OFFICE":
             for m in AMOUNT.finditer(line):
                 dx=draw.textlength(line[:m.start()],font=font)
-                draw.text((x+dx,yy),m.group(),font=font,anchor="lm",fill=colour)
-    draw.line((502,1036,578,1036),fill=colour,width=4)
+                draw.text((left+dx,y),m.group(),font=font,anchor="ls",fill=colour,stroke_width=1)
 
     final_img = Image.alpha_composite(base, overlay).convert("RGB")
     filename = f"starboy_{run_stamp}_card_{index}.jpg"
@@ -1398,7 +1407,7 @@ def send_empty_status():
 
 
 def main() -> None:
-    print("STAR BOY v3.3 | Tamil cinema and Tamil Nadu news cards only")
+    print("STAR BOY v3.4 | Tamil cinema and Tamil Nadu news cards only")
     if not DRY_RUN and not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID):
         raise SystemExit("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID in Actions secrets")
     if not DRY_RUN:
@@ -1571,6 +1580,7 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
 
 
 
