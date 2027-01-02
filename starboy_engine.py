@@ -215,9 +215,14 @@ RSS_FEEDS = [{"category":lane[0],"url":news_rss(lane[1],lane[2] if len(lane)>2 e
 # Keep the user's existing direct publisher leads alongside search discovery;
 # Google News redirect URLs sometimes cannot be resolved by ordinary HTTP.
 RSS_FEEDS += [
-    {"category":"KOLLYWOOD_VIRAL","url":"https://www.cinemaexpress.com/stories.rss"},
+    {"category":"KOLLYWOOD_VIRAL","url":"https://indianexpress.com/section/entertainment/tamil/feed/"},
     {"category":"TAMIL_NADU","url":"https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss"},
-    {"category":"TAMIL_NADU","url":"https://timesofindia.indiatimes.com/rssfeeds/-2128816011.cms"},
+    {"category":"CHENNAI_LIFE","url":"https://www.thehindu.com/news/cities/chennai/feeder/default.rss"},
+    {"category":"WORLD_CINEMA","url":"https://www.thehindu.com/entertainment/movies/feeder/default.rss"},
+    {"category":"WORLD_CINEMA","url":"https://indianexpress.com/section/entertainment/hollywood/feed/"},
+    {"category":"WORLD_CINEMA","url":"https://www.news18.com/rss/movies.xml"},
+    {"category":"MEMES_WHOLESOME","url":"https://www.news18.com/rss/viral.xml"},
+    {"category":"MEMES_WHOLESOME","url":"https://indianexpress.com/section/trending/feed/"},
     {"category":"SPORTS","url":"https://timesofindia.indiatimes.com/rssfeeds/4719148.cms"},
 ]
 TAVILY_SEARCH_JOBS = [
@@ -341,25 +346,27 @@ def matches(text: str, terms: tuple[str,...] | list[str]) -> bool:
 LOCAL = ("chennai","tamil nadu","tamilnadu","coimbatore","madurai","trichy","salem","tirunelveli","tambaram","avadi","cmrl","pondicherry","புதுச்சேரி","சென்னை","தமிழ்நாடு")
 POLITICS = ("chief minister","cm vijay","minister","assembly","government","dmk","aiadmk","tvk","stalin","budget","policy","election","cabinet","scheme","mayor","civic body","corporation","முதல்வர்","அரசு","அமைச்சர்")
 CINEMA = ("movie","film","cinema","trailer","teaser","box office","actor","actress","director","cast","release date","ott","first look","title announcement","soundtrack","cinematographer","திரைப்படம்","படம்")
-SOUTH_CINEMA = ("kollywood","tamil cinema","rajinikanth","ajith","vijay sethupathi","suriya","dhanush","kamal haasan","sivakarthikeyan","anirudh","mani ratnam","lokesh kanagaraj","sai pallavi","mamitha baiju","malayalam cinema","tollywood","mollywood","rajini","கோலிவுட்")
+SOUTH_CINEMA = ("kollywood","r parthiban","vishnu vishal","tamil cinema","rajinikanth","ajith","vijay sethupathi","suriya","dhanush","kamal haasan","sivakarthikeyan","anirudh","mani ratnam","lokesh kanagaraj","sai pallavi","mamitha baiju","malayalam cinema","tollywood","mollywood","rajini","கோலிவுட்")
 SPORT = ("cricket","ipl","csk","rcb","bcci","odi","t20","kohli","dhoni","football","fifa","chess","tennis","badminton","match result","olympics","gukesh","f1","formula 1")
 LIFE = ("metro","bus","train","traffic","road closure","restaurant","cafe","food","biryani","concert","event","festival","weekend","beach","water supply","power cut","school holiday","rain alert")
 CULTURE = ("wholesome","heartwarming","viral video","viral trend","meme","kindness","rescued","retirement","throwback","relatable","social media","inspiring","surprising")
-IMPACT = ("first","record","milestone","official","announced","announces","announcement","launch","release date","trailer","teaser","box office","award","wins","approved","alert","new rule","new rules","opens","closure","changes","schedule","tickets","banned","breakthrough","retire","retirement","rescue","data","report","survey")
+IMPACT = ("crore club","bonus","extends","completes","timings","squad","final","qualifies","launches","first","record","milestone","official","announced","announces","announcement","launch","release date","trailer","teaser","box office","award","wins","approved","alert","new rule","new rules","opens","closure","changes","schedule","tickets","banned","breakthrough","retire","retirement","rescue","data","report","survey")
 LOW_SIGNAL = ("celebrity spotted","airport look","outfit","daily horoscope","tv serial","episode","prediction","rumour","rumor","unconfirmed","net worth","reasons why","old video","viral again","throwback video","promotional offer","sponsored")
 def classify_category(default_cat: str, title: str, body: str) -> str:
-    txt=(title or "").casefold()
+    txt=(title or "").casefold().replace("chennai express", "movie")
     context=(txt+" "+(body or "")[:500].casefold())
     # Use headline first, especially when political Vijay vs actor Vijay is ambiguous.
+    if matches(txt, ("telangana","hyderabad")) and not matches(txt, LOCAL):
+        return "INDIA_WORLD"
     if matches(txt,LOCAL) and matches(txt,POLITICS): return "TAMIL_NADU"
-    if matches(txt,POLITICS) and ("vijay" in txt or matches(context,LOCAL)) and not matches(txt,CINEMA): return "TAMIL_NADU"
+    if matches(txt,POLITICS) and ("vijay" in txt or matches(txt,LOCAL)) and not matches(txt,CINEMA): return "TAMIL_NADU"
     if matches(txt,SPORT): return "SPORTS"
     if matches(txt,CINEMA) or matches(txt,SOUTH_CINEMA):
         return "KOLLYWOOD_VIRAL" if matches(context,SOUTH_CINEMA) or matches(txt,LOCAL) or default_cat=="KOLLYWOOD_VIRAL" else "WORLD_CINEMA"
     if matches(txt,LOCAL) and matches(txt,LIFE): return "CHENNAI_LIFE"
     if matches(txt,CULTURE): return "MEMES_WHOLESOME"
     if matches(txt,LOCAL): return "TAMIL_NADU"
-    if matches(txt,POLITICS): return "INDIA_WORLD"
+    if matches(txt,POLITICS) and default_cat not in ("TAMIL_NADU","CHENNAI_LIFE"): return "INDIA_WORLD"
     return default_cat if default_cat in CATEGORIES else "INDIA_WORLD"
 
 def source_ref(item):
@@ -410,7 +417,7 @@ def editorial_score(item):
     useful=min(24,8*sum(matches(title,[term]) for term in IMPACT))
     # Numbers are attractive only because they may indicate a concrete fact.
     concrete=4 if re.search(r"(?<!\w)\d+[.,]?\d*\s*(?:crore|lakh|million|billion|%|km|years|hours|days)",title) else 0
-    local=6 if matches(title,LOCAL) else 0
+    local=6 if matches(title.replace("chennai express",""),LOCAL) else 0
     culture=8 if matches(title,CULTURE) else 0
     trend=min(20, max(0, float(item.get("trend_strength",0) or 0)))
     sources=min(12,max(0,int(item.get("publisher_count",1))-1)*6)
@@ -587,13 +594,25 @@ def scrape_article(item: dict[str, Any]) -> dict[str, Any]:
 # ==============================================================================
 # 6. UNIFIED NEWS COLLECTION (RSS + TAVILY)
 # ==============================================================================
-def collect_rss_candidates() -> list[dict[str, Any]]:
+def collect_rss_candidates():
+    # Fetch different publishers concurrently but serialize requests to the same host.
+    by_host = {}
+    for feed in RSS_FEEDS:
+        by_host.setdefault(get_domain(feed["url"]), []).append(feed)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return [item for batch in pool.map(read_rss, by_host.values()) for item in batch]
+
+
+def read_rss(feeds):
     collected: list[dict[str, Any]] = []
-    for feed_cfg in RSS_FEEDS:
+    for feed_cfg in feeds:
         try:
             response = requests.get(feed_cfg["url"], headers={"User-Agent":USER_AGENT,"Accept":"application/rss+xml,application/xml,text/xml"}, timeout=15)
+            if response.status_code == 429:
+                print(f"Rate limited: {get_domain(feed_cfg['url'])}. Skipping this host for the rest of the run.")
+                break
             response.raise_for_status()
-            if len(response.content)>2_000_000: continue
+            if len(response.content)>6_000_000: continue
             parsed = feedparser.parse(response.content)
             for entry in parsed.get("entries", [])[:16]:
                 url = (entry.get("link") or "").strip()
@@ -730,7 +749,7 @@ def discover_groq_models() -> list[str]:
 
         raw_models = resp.json().get("data", [])
         usable = []
-        skip_tokens = ("whisper", "tts", "guard", "embed", "audio", "playai", "vision", "prompt-guard")
+        skip_tokens = ("orpheus","allam","canopylabs","compound","whisper", "tts", "guard", "embed", "audio", "playai", "vision", "prompt-guard")
         for m in raw_models:
             mid = str(m.get("id", ""))
             if not mid or any(tok in mid.lower() for tok in skip_tokens):
@@ -773,7 +792,8 @@ def parse_llm_json(raw_text: str) -> dict[str, Any] | None:
 
 
 def fallback_editorial(item: dict[str, Any]) -> dict[str, Any] | None:
-    # A rate-limit should not silently turn the page into copied headlines/false VERIFIED stories.
+    # A service error allows a research link only, never an auto-approved draft.
+    item["service_fallback"] = True
     print(f"⚠️ Groq produced no usable editorial draft; skipped: {item.get('title','')[:90]}")
     return None
 
@@ -804,16 +824,21 @@ Return JSON keys skip(boolean), headline, summary, caption, hashtags, angle, for
                 json={"model":model_id,"messages":[{"role":"system","content":system},{"role":"user","content":json.dumps(data,ensure_ascii=False)}],
                       "temperature":0.3,"max_tokens":650},timeout=30)
             if resp.status_code!=200:
+                print(f"Groq {model_id} HTTP {resp.status_code}")
                 if resp.status_code==429: time.sleep(1.0)
                 continue
             parsed=parse_llm_json(resp.json()["choices"][0]["message"]["content"])
             if not parsed or not isinstance(parsed.get("skip"),bool): continue
-            if parsed["skip"]: return None
+            if parsed["skip"]:
+                print(f"Editorial skip by {model_id}: {item['title'][:85]}")
+                return None
             headline=normalize_text(str(parsed.get("headline",""))).upper()
             summary=normalize_text(str(parsed.get("summary","")))
             caption=str(parsed.get("caption","")).strip()
             if not headline or len(headline)>76 or len(headline.split())<4 or len(summary)>220 or not summary or not caption or len(caption)>400: continue
-            if is_blocked_content(item.get("url",""),headline,summary+" "+caption): return None
+            if is_blocked_content(item.get("url",""),headline,summary+" "+caption):
+                print("Draft blocked by content filter")
+                return None
             angle=normalize_text(str(parsed.get("angle","")))[:150]
             fmt=str(parsed.get("format","NEWS_CARD")).upper()
             if fmt not in ("NEWS_CARD","CAROUSEL_IDEA","MEME_IDEA","REEL_IDEA"):fmt="NEWS_CARD"
@@ -830,7 +855,8 @@ Return JSON keys skip(boolean), headline, summary, caption, hashtags, angle, for
             return {"category":desk,"verification_status":"REVIEW_REQUIRED","tag":tag,
                     "headline":headline,"summary":summary,"caption":caption,
                     "hashtags":hashtags[:180],"angle":angle,"format_hint":fmt}
-        except Exception: continue
+        except Exception as exc:
+            print(f"Groq {model_id}: {type(exc).__name__}")
     return fallback_editorial(item)
 
 # ==============================================================================
@@ -1079,7 +1105,7 @@ def send_telegram_card(index: int, draft: dict[str, Any]) -> bool:
         f"{draft.get('image_rights_status','Check image rights.')}\n\n"
         f"{draft.get('summary','')}\n\n"
         f"{draft.get('caption','')}\n{draft.get('hashtags','')}"
-    )[:1020]
+    ).encode("utf-16-le")[:2040].decode("utf-16-le",errors="ignore")
 
     reply_markup = {
         "inline_keyboard": [
@@ -1115,7 +1141,7 @@ def send_telegram_card(index: int, draft: dict[str, Any]) -> bool:
             print(f"⚠️ Telegram error (attempt {attempt + 1}): {resp.text[:160]}")
             time.sleep(2)
         except Exception as exc:
-            print(f"⚠️ Telegram send exception: {exc}")
+            print(f"⚠️ Telegram send exception: {type(exc).__name__}")
             time.sleep(2)
     return False
 
@@ -1137,8 +1163,24 @@ def select_prioritized_queue(items: list[dict[str, Any]], limit: int = MAX_SCRAP
             queue.append(buckets[it["category"]].pop(0))
     return queue
 
+def send_research_links(items):
+    lines=["STAR BOY | Research only • Check original sources before drafting"]
+    for it in items:
+        lines.append(f"{it['title'][:160]}\n{it['url']}")
+    try:
+        response=requests.post(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
+            data={"chat_id":TELEGRAM_CHAT_ID,"text":"\n\n".join(lines),"disable_web_page_preview":"true"},timeout=25)
+        if response.status_code==200 and response.json().get("ok"):
+            return items
+        raise SystemExit(f"Telegram digest failed: HTTP {response.status_code}")
+    except Exception as exc:
+        raise SystemExit(f"Telegram digest failed: {type(exc).__name__}") from None
+
+
 def main() -> None:
-    print("🚀 STAR BOY Editorial Engine v2 — trends + ranking + source review")
+    print("STAR BOY v2.1 | publisher-first discovery + Telegram review")
+    if not DRY_RUN and not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID):
+        raise SystemExit("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID in Actions secrets")
     if not DRY_RUN: cleanup_old_cards()
     history_data=load_json(HISTORY_FILE,{"urls":[],"titles":[]})
     if isinstance(history_data,list):history_data={"urls":history_data,"titles":[]}
@@ -1160,7 +1202,15 @@ def main() -> None:
         if is_blocked_content(url,title,item.get("body","")) or is_similar_title(title,seen_titles):continue
         filtered.append(item)
     clusters=story_cluster(filtered)
-    shortlist=select_prioritized_queue(clusters,MAX_SCRAPES)
+    # Google News wrappers often return an interstitial. Give publisher URLs first use of the budget.
+    direct, wrappers = [], []
+    for it in clusters:
+        if matches(it["title"], ("celebrity couple","relationship official","dating report","dating rumours","dating rumors","relationship rumours","liquor sales","liquor rush","dream11","live updates","bigg boss")):
+            continue
+        (wrappers if get_domain(it["url"]) in ("news.google.com","google.com") else direct).append(it)
+    shortlist=select_prioritized_queue(direct,MAX_SCRAPES)
+    print(f"Publisher URLs selected: {len(shortlist)} of {len(direct)}. Search redirects available: {len(wrappers)}")
+    shortlist+=select_prioritized_queue(wrappers,MAX_SCRAPES-len(shortlist))
     print(f"Shortlist: {len(filtered)} leads → {len(clusters)} stories → {len(shortlist)} balanced scrape attempts")
     scraped=[]
     with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_SCRAPES) as pool:
@@ -1184,10 +1234,11 @@ def main() -> None:
     if DRY_RUN:
         print("DRY RUN: no Groq, Tavily, Telegram, image downloads or file writes.")
         return
-    groq_models=discover_groq_models()
-    if not groq_models:
-        print("No active Groq credentials/models. Nothing will be published or sent.")
-        return
+    groq_models=discover_groq_models() if work_queue else []
+    failed=False
+    recent=history_data.get("research_urls",[])
+    if work_queue and not groq_models:
+        print("Groq unavailable. Using research links only.")
     print(f"Groq models: {groq_models[:3]}")
     stamp=datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     batch_records=[]; used_final_titles=[]; used_story_titles=[]; desk_counts=Counter(); domain_counts=Counter()
@@ -1232,19 +1283,41 @@ def main() -> None:
             }
             sent=send_telegram_card(idx,draft)
             print(f"{'✅' if sent else '⚠️'} #{idx} [{desk}] score={item['editorial_score']} {headline}")
+            if not sent:
+                failed=True
+                os.remove(img_path)
+                break
             batch_records.append(draft);used_final_titles.append(headline);used_story_titles.append(item["title"])
             desk_counts[desk]+=1;domain_counts[dom]+=1
             # Preserve order and include original source title in history, not just generated copy.
             history_urls.append(item["url"]);seen_titles.append(item["title"])
             time.sleep(0.5)
-        if len(batch_records)>=TARGET_BATCH_SIZE:break
+        if failed or len(batch_records)>=TARGET_BATCH_SIZE:break
         remaining=next_remaining
     if batch_records:
         save_json(PENDING_FILE,batch_records)
-        save_json(HISTORY_FILE,{"urls":list(dict.fromkeys(history_urls))[-500:],"titles":seen_titles[-500:]})
+        save_json(HISTORY_FILE,{"urls":list(dict.fromkeys(history_urls))[-500:],"titles":seen_titles[-500:],"research_urls":recent})
         print(f"Saved {len(batch_records)} review drafts (not verified or published). Mix: {dict(desk_counts)}")
-    else:
-        print("No high-quality draft this run. Avoiding filler.")
+    elif not failed:
+        # Only use dated, screened publisher links. Respect model rejections and content blocks.
+        links=[it for it in work_queue if it.get("service_fallback")]
+        links.extend(it for it in scored if it["editorial_score"]>=MIN_EDITORIAL_SCORE
+                     and has_story_hook(it) and len(it.get("body",""))<65)
+        links=[it for it in links if canonical_url(it["url"]) not in recent
+               and len(it["url"])<600 and not matches(it["title"],LOW_SIGNAL)]
+        if links:
+            sent_links=send_research_links(links[:3])
+            recent.extend(canonical_url(it["url"]) for it in sent_links)
+            save_json(HISTORY_FILE,dict(history_data,research_urls=recent[-200:]))
+            print(f"Telegram delivered {len(sent_links)} research links, no approval cards.")
+        else:
+            print("No new eligible publisher links. No Telegram request made.")
+    if failed and batch_records:
+        # Let the next Actions step persist the successfully delivered subset.
+        print("::error::Partial Telegram failure. Only delivered drafts saved. Retry remaining stories next run.")
+    elif failed:
+        raise SystemExit("Telegram delivery failed. Unsent stories remain eligible.")
 
 if __name__ == "__main__":
     main()
+
