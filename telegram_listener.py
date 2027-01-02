@@ -6,6 +6,8 @@ import time
 
 import requests
 
+import handoff
+
 
 def clean_copy(text):
     if text.startswith("☀️ MORNING #"):
@@ -40,6 +42,34 @@ class Reviewer:
             print(f"Telegram {method} unavailable")
         return None
 
+    def deliver(self, msg, caption):
+        """Send a separate, searchable MUSE file only to the authorized private chat."""
+        if msg.get("chat",{}).get("type")!="private" or not msg.get("photo"):
+            return False
+        mid = msg["message_id"]
+        draft = handoff.find_card(mid)
+        picture = handoff.image_file(draft)
+        text = caption
+        if draft and draft.get("caption") and isinstance(draft.get("hashtags"),str):
+            text = (draft["caption"].strip()+"\n\n"+draft["hashtags"].strip()).strip()
+            if (draft.get("unconfirmed") or "unconfirmed" in caption.lower()) and "unconfirmed" not in text.lower():
+                text = "BUZZ • Unconfirmed\n"+text
+        text = text.encode("utf-16-le")[:2040].decode("utf-16-le","ignore")
+        if picture:
+            try:
+                with picture.open("rb") as image:
+                    result = self.session.post(self.endpoint+"sendDocument",
+                        data={"chat_id":self.chat,"caption":text},
+                        files={"document":("MUSE_"+picture.name,image,"image/jpeg")},
+                        timeout=(5,25)).json()
+                if result.get("ok"):
+                    return True
+            except (OSError,ValueError,requests.RequestException):
+                pass
+        # Older local JPEGs expire. Telegram can still resend the exact photo.
+        best = max(msg["photo"],key=lambda p:p.get("width",0)*p.get("height",0))
+        return bool(self.call("sendPhoto",chat_id=self.chat,photo=best["file_id"],caption=text))
+
     def callback(self, query):
         msg = query.get("message") or {}
         chat = msg.get("chat") or {}
@@ -52,8 +82,18 @@ class Reviewer:
         def answer(text):
             self.call("answerCallbackQuery", callback_query_id=query["id"], text=text)
 
-        if data in ("muse_approved","muse_rejected"):
-            answer("Saved for manual publishing in MUSE." if data=="muse_approved" else "Already rejected.")
+        if data=="muse_rejected":
+            answer("Already rejected.")
+            return
+        if data=="muse_approved":
+            rows = msg.get("reply_markup",{}).get("inline_keyboard",[])
+            if chat.get("type")!="private" or not msg.get("photo") or not any(
+                    b.get("callback_data")==data for row in rows for b in row):
+                answer("This card is unavailable.")
+                return
+            answer("Retrieving the card in this chat…")
+            if not self.deliver(msg,msg.get("caption","")):
+                self.call("sendMessage",chat_id=self.chat,text="Could not send the card. Please tap again.")
             return
         action = re.fullmatch(r"(approve|reject)_(\d+)",data)
         caption = msg.get("caption","")
@@ -75,7 +115,10 @@ class Reviewer:
         if approve and not copy:
             answer("Caption unavailable. Please check the original card.")
             return
+        private = chat.get("type")=="private"
         status = "✅ Approved for MUSE" if approve else "❌ Rejected"
+        if private and approve:
+            status += " • Get card again"
         code = "muse_approved" if approve else "muse_rejected"
         buttons = [[{"text":status,"callback_data":code}]]
         for row in keyboard:
@@ -89,7 +132,10 @@ class Reviewer:
             saved = self.call("editMessageReplyMarkup",**fields)
         if saved:
             self.decided.add(mid)
-            answer("Approved. Copy the caption and post in MUSE." if approve else "Rejected.")
+            answer("Approved. Preparing your card…" if approve and private else "Approved." if approve else "Rejected.")
+            if approve and private and not self.deliver(msg,copy):
+                self.call("sendMessage",chat_id=self.chat,
+                          text="Approved. Tap Get card again to retry the download.")
         else:
             answer("Could not save your decision. Please try again.")
 
@@ -106,7 +152,7 @@ class Reviewer:
                 self.callback(update["callback_query"])
             msg = update.get("message",{})
             if str(msg.get("chat",{}).get("id"))==self.chat and msg.get("text")=="/status":
-                self.call("sendMessage",chat_id=self.chat,text="STAR BOY • Manual MUSE mode. Review status is saved on each Telegram card. Nothing is posted automatically.")
+                self.call("sendMessage",chat_id=self.chat,text="STAR BOY • Manual MUSE mode. Approved files arrive in this private chat. Tap an approved button to retrieve a card again. Nothing is posted automatically.")
             self.offset = update["update_id"]+1
         return bool(updates)
 

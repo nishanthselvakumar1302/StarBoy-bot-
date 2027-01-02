@@ -13,6 +13,9 @@ def tap(data="approve_1", message_id=211):
 
 class ReviewTests(unittest.TestCase):
     def setUp(self):
+        lookup=patch("handoff.find_card",return_value=None)
+        self.lookup=lookup.start()
+        self.addCleanup(lookup.stop)
         self.bot=Reviewer("91:fake","73")
         self.bot.session=Mock()
         self.post=self.bot.session.post
@@ -21,7 +24,7 @@ class ReviewTests(unittest.TestCase):
     def test_approval(self):
         self.bot.callback(tap())
         self.assertEqual([c.args[0].split("/")[-1] for c in self.post.call_args_list],
-                         ["editMessageCaption","answerCallbackQuery"])
+                         ["editMessageCaption","answerCallbackQuery","sendPhoto"])
         payload=self.post.call_args_list[0].kwargs["json"]
         self.assertEqual(payload["caption"],"Match day\n\n#Sports")
         self.assertEqual(payload["message_id"],211)
@@ -34,7 +37,7 @@ class ReviewTests(unittest.TestCase):
         self.bot.callback(tap("reject_1"))
         self.bot.callback(tap(message_id=309))
         self.assertEqual(self.bot.decided,{211,309})
-        self.assertEqual(self.post.call_count,5)
+        self.assertEqual(self.post.call_count,7)
 
     def test_reject(self):
         self.bot.callback(tap("reject_1"))
@@ -58,7 +61,7 @@ class ReviewTests(unittest.TestCase):
         q=tap(message_id=22)
         q["message"]["caption"]=q["message"]["caption"].replace("[SPORTS]","[BUZZ]")
         self.bot.callback(q)
-        self.assertIn("Unconfirmed",self.post.call_args_list[2].kwargs["json"]["caption"])
+        self.assertIn("Unconfirmed",self.post.call_args_list[3].kwargs["json"]["caption"])
 
     def test_failed_edits_do_not_claim_success(self):
         self.post.return_value.json.return_value={"ok":False,"error_code":400}
@@ -67,8 +70,36 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("Could not save",self.post.call_args.kwargs["json"]["text"])
 
     def test_poll(self):
-        with patch.object(self.bot,"call",side_effect=[[{"update_id":21,"callback_query":tap()}],True,True,[]]) as call:
+        with patch.object(self.bot,"call",side_effect=[[{"update_id":21,"callback_query":tap()}],True,True,True,[]]) as call:
             self.bot.poll(20)
             self.bot.poll(0)
             self.assertEqual(call.call_args.kwargs["offset"],22)
             self.assertEqual(self.bot.decided,{211})
+
+    def test_original_jpeg(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            img=Path(folder)/"starboy_20270102_090705_card_1.jpg"
+            img.write_bytes(b"sample")
+            self.lookup.return_value={"caption":"Complete text","hashtags":"#Sports"}
+            with patch("handoff.image_file",return_value=img):
+                self.bot.callback(tap())
+        self.lookup.assert_called_once_with(211)
+        self.assertTrue(self.post.call_args.args[0].endswith("/sendDocument"))
+        self.assertEqual(self.post.call_args.kwargs["files"]["document"][0],"MUSE_"+img.name)
+        self.assertEqual(self.post.call_args.kwargs["data"],{"chat_id":"73","caption":"Complete text\n\n#Sports"})
+
+    def test_existing_approval_can_be_retrieved(self):
+        q=tap("muse_approved")
+        q["message"].update(caption="Clean caption",reply_markup={"inline_keyboard":[[{"callback_data":"muse_approved"}]]})
+        self.bot.callback(q)
+        self.assertTrue(self.post.call_args.args[0].endswith("/sendPhoto"))
+        self.assertEqual(self.post.call_args.kwargs["json"],{"chat_id":"73","photo":"photo","caption":"Clean caption"})
+
+    def test_private_only(self):
+        q=tap()
+        q["message"]["chat"]["type"]="group"
+        self.bot.callback(q)
+        self.lookup.assert_not_called()
+        self.assertEqual(self.post.call_count,2)

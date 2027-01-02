@@ -18,6 +18,7 @@ from xml.etree import ElementTree as ET
 import unicodedata
 
 import sys
+import handoff
 import morning_engine as morning
 import cinema_engine as cinema
 import tamilnadu_engine as local
@@ -1557,6 +1558,7 @@ def send_telegram_card(index: int, draft: dict[str, Any]) -> bool:
                 )
             if resp.status_code == 200 and resp.json().get("ok"):
                 draft["telegram_message_id"] = resp.json().get("result",{}).get("message_id")
+                handoff.remember(draft)
                 return True
             if resp.status_code == 429:
                 retry_after = int(resp.json().get("parameters", {}).get("retry_after", 5))

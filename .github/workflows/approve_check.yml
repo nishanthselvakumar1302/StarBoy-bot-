@@ -35,6 +35,7 @@ jobs:
         if: steps.check.outputs.active == '0'
         with:
           persist-credentials: false
+          fetch-depth: 40
       - uses: actions/setup-python@v5
         if: steps.check.outputs.active == '0'
         with:
