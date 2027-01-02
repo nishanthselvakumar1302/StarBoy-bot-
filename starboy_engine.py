@@ -793,7 +793,6 @@ def parse_llm_json(raw_text: str) -> dict[str, Any] | None:
 
 def fallback_editorial(item: dict[str, Any]) -> dict[str, Any] | None:
     # A service error allows a research link only, never an auto-approved draft.
-    item["service_fallback"] = True
     print(f"⚠️ Groq produced no usable editorial draft; skipped: {item.get('title','')[:90]}")
     return None
 
@@ -837,6 +836,7 @@ Return JSON keys skip(boolean), headline, summary, caption, hashtags, angle, for
             caption=str(parsed.get("caption","")).strip()
             if not headline or len(headline)>76 or len(headline.split())<4 or len(summary)>220 or not summary or not caption or len(caption)>400: continue
             if is_blocked_content(item.get("url",""),headline,summary+" "+caption):
+                item["blocked"]=True
                 print("Draft blocked by content filter")
                 return None
             angle=normalize_text(str(parsed.get("angle","")))[:150]
@@ -1163,25 +1163,55 @@ def select_prioritized_queue(items: list[dict[str, Any]], limit: int = MAX_SCRAP
             queue.append(buckets[it["category"]].pop(0))
     return queue
 
+def research_shortlist(scored, recent):
+    """Independent human review queue. Never turn an editorial skip into a card."""
+    candidates = []
+    for it in scored:
+        url, title = it["url"], it["title"]
+        if (it.get("blocked") or not is_within_max_age(it.get("published_dt"))
+                or canonical_url(url) in recent or len(url) >= 600
+                or get_domain(url) in ("news.google.com", "google.com")
+                or is_blocked_content(url, title, it.get("body", ""))
+                or matches(title, LOW_SIGNAL + ("rumours", "rumors", "dating", "alleged", "reportedly"))):
+            continue
+        if it["editorial_score"] < MIN_EDITORIAL_SCORE or not has_story_hook(it):
+            continue
+        candidates.append(it)
+    priority = {"KOLLYWOOD_VIRAL": 0, "CHENNAI_LIFE": 1, "TAMIL_NADU": 2}
+    candidates.sort(key=lambda it: (priority.get(it["category"], 3), -it["editorial_score"]))
+    return candidates[:3]
+
+
 def send_research_links(items):
-    lines=["STAR BOY | Research only • Check original sources before drafting"]
+    if items:
+        lines = ["STAR BOY | Research only • No approved drafts. Check facts and sources before use."]
+    else:
+        lines = ["STAR BOY | Manual run complete. Telegram connected. No new review cards or research links this run."]
     for it in items:
-        lines.append(f"{it['title'][:160]}\n{it['url']}")
+        lines.append(f"{CATEGORY_TAGS[it['category']][0]} • {it['title'][:160]}\n{it['url']}")
     try:
-        response=requests.post(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
-            data={"chat_id":TELEGRAM_CHAT_ID,"text":"\n\n".join(lines),"disable_web_page_preview":"true"},timeout=25)
-        if response.status_code==200 and response.json().get("ok"):
+        response = requests.post(
+            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
+            data={"chat_id": TELEGRAM_CHAT_ID, "text": "\n\n".join(lines),
+                  "disable_web_page_preview": "true"}, timeout=25)
+        if response.status_code == 200 and response.json().get("ok"):
+            print("Telegram accepted sendMessage.")
             return items
-        raise SystemExit(f"Telegram digest failed: HTTP {response.status_code}")
+        hint = {400: "Check chat ID and whether the chat has started the bot.",
+                401: "Check the bot token.", 403: "Check bot membership and posting permissions.",
+                429: "Telegram rate limit."}.get(response.status_code, "Check Telegram settings.")
+        raise SystemExit(f"Telegram sendMessage failed: HTTP {response.status_code}. {hint}")
     except Exception as exc:
-        raise SystemExit(f"Telegram digest failed: {type(exc).__name__}") from None
+        raise SystemExit(f"Telegram sendMessage failed: {type(exc).__name__}") from None
 
 
 def main() -> None:
-    print("STAR BOY v2.1 | publisher-first discovery + Telegram review")
+    print("STAR BOY v2.2 | publisher-first discovery + Telegram review")
     if not DRY_RUN and not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID):
         raise SystemExit("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID in Actions secrets")
-    if not DRY_RUN: cleanup_old_cards()
+    if not DRY_RUN:
+        os.makedirs(OUTPUT_DIR, exist_ok=True)
+        cleanup_old_cards()
     history_data=load_json(HISTORY_FILE,{"urls":[],"titles":[]})
     if isinstance(history_data,list):history_data={"urls":history_data,"titles":[]}
     history_urls=list(history_data.get("urls",[]))
@@ -1299,17 +1329,14 @@ def main() -> None:
         save_json(HISTORY_FILE,{"urls":list(dict.fromkeys(history_urls))[-500:],"titles":seen_titles[-500:],"research_urls":recent})
         print(f"Saved {len(batch_records)} review drafts (not verified or published). Mix: {dict(desk_counts)}")
     elif not failed:
-        # Only use dated, screened publisher links. Respect model rejections and content blocks.
-        links=[it for it in work_queue if it.get("service_fallback")]
-        links.extend(it for it in scored if it["editorial_score"]>=MIN_EDITORIAL_SCORE
-                     and has_story_hook(it) and len(it.get("body",""))<65)
-        links=[it for it in links if canonical_url(it["url"]) not in recent
-               and len(it["url"])<600 and not matches(it["title"],LOW_SIGNAL)]
+        links = research_shortlist(scored, recent)
         if links:
             sent_links=send_research_links(links[:3])
             recent.extend(canonical_url(it["url"]) for it in sent_links)
             save_json(HISTORY_FILE,dict(history_data,research_urls=recent[-200:]))
             print(f"Telegram delivered {len(sent_links)} research links, no approval cards.")
+        elif os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
+            send_research_links([])
         else:
             print("No new eligible publisher links. No Telegram request made.")
     if failed and batch_records:
