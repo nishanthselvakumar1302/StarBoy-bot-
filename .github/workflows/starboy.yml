@@ -1,5 +1,9 @@
 name: STAR BOY v5
+run-name: STAR BOY • ${{ inputs.preview && 'Preview only · no Telegram' || 'Telegram review' }} • ${{ inputs.engine || 'all' }}
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/starboy.yml']
   schedule:
     - cron: '30 1,7,11,13 * * *' # 07:00, 13:00, 17:00, 19:00 IST
     - cron: '45 1,7,11,13 * * *' # 15 minutes later
@@ -12,9 +16,9 @@ on:
         default: all
         options: [all, KOLLYWOOD_VIRAL, TAMIL_NADU, SPORTS, TECH_AI, WORLD, MORNING]
       preview:
-        description: Preview only (no Telegram or history changes)
+        description: Preview only — check to skip Telegram delivery
         type: boolean
-        default: true
+        default: false
 
 concurrency:
   group: starboy-review-queue
@@ -25,7 +29,7 @@ permissions:
 
 jobs:
   run-bot:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'push' || (github.event.before == 'aa0249efeadd8a383bb5010f8bc0040815d4b4c4' && github.run_attempt == 1))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
