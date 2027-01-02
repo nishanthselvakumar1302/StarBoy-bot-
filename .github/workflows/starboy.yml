@@ -1,11 +1,9 @@
-name: STAR BOY v4
-
+name: STAR BOY v5
 on:
   schedule:
-    - cron: '30 1 * * *'   # 7 AM IST, including morning motivation
-    - cron: '30 7 * * *'   # 1 PM IST
-    - cron: '30 11 * * *'  # 5 PM IST
-    - cron: '30 13 * * *'  # 7 PM IST
+    - cron: '30 1,7,11,13 * * *' # 07:00, 13:00, 17:00, 19:00 IST
+    - cron: '45 1,7,11,13 * * *' # 15 minutes later
+    - cron: '15 2,8,12,14 * * *' # 45 minutes later
   workflow_dispatch:
     inputs:
       engine:
@@ -14,9 +12,9 @@ on:
         default: all
         options: [all, KOLLYWOOD_VIRAL, TAMIL_NADU, SPORTS, TECH_AI, WORLD, MORNING]
       preview:
-        description: Preview only (no Telegram or history updates)
+        description: Preview only (no Telegram or history changes)
         type: boolean
-        default: false
+        default: true
 
 concurrency:
   group: starboy-review-queue
@@ -27,63 +25,68 @@ permissions:
 
 jobs:
   run-bot:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v6
         with:
-          fetch-depth: 40
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+          ref: main
+          fetch-depth: 2
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-
-      - name: Install dependencies
-        run: pip install feedparser requests pillow tavily-python
-
-      - name: Check quotas, filtering, morning delivery and recovery
-        run: python -m unittest -q test_starboy_v4 test_telegram_review
-
-      - name: Run STAR BOY Engine
+      - name: Check latest delivery history under batch lock
+        id: gate
+        run: python schedule_guard.py
+      - name: Install pinned dependencies
+        if: steps.gate.outputs.active == 'true'
+        run: python -m pip install -r requirements.txt
+      - name: Offline checks
+        if: steps.gate.outputs.active == 'true'
+        env:
+          STARBOY_TESTING: '1'
+        run: |
+          python -m unittest -q test_starboy_v4 test_telegram_review test_v5 > "$RUNNER_TEMP/test-output.log"
+      - name: Prepare cards for review
+        if: steps.gate.outputs.active == 'true'
         id: engine
         env:
-          STARBOY_CRON: ${{ github.event.schedule }}
+          STARBOY_SLOT: ${{ steps.gate.outputs.slot }}
           STARBOY_ENGINE: ${{ inputs.engine || 'all' }}
           STARBOY_DRY_RUN: ${{ inputs.preview || false }}
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_BRANCH: ${{ github.ref_name }}
-        run: python run_batch.py
-
+          STARBOY_MEME_IDEAS: ${{ vars.STARBOY_MEME_IDEAS }}
+          STARBOY_INSIGHTS: ${{ secrets.STARBOY_INSIGHTS }}
+          GROQ_API_KEY: ${{ !inputs.preview && secrets.GROQ_API_KEY || '' }}
+          TAVILY_API_KEY: ${{ !inputs.preview && secrets.TAVILY_API_KEY || '' }}
+          TELEGRAM_BOT_TOKEN: ${{ !inputs.preview && secrets.TELEGRAM_BOT_TOKEN || '' }}
+          TELEGRAM_CHAT_ID: ${{ !inputs.preview && secrets.TELEGRAM_CHAT_ID || '' }}
+        run: python -u run_batch.py
+      - name: Save only deduplication and schedule state
+        if: always() && !inputs.preview && (steps.engine.outcome == 'success' || steps.engine.outcome == 'failure')
+        run: |
+          set -eu
+          test -f history.json || exit 0
+          git config user.name "StarBoy-Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -f -- history.json
+          git diff --staged --quiet && exit 0
+          git commit -m "chore: checkpoint STAR BOY delivery history"
+          for delay in 2 5 10; do
+            git pull --rebase origin main
+            git push origin HEAD:main && exit 0
+            sleep "$delay"
+          done
+          echo "::error::History push failed. Check Telegram before rerunning."
+          exit 1
+      - name: Verify preview images and review policy
+        if: inputs.preview
+        run: python preview_audit.py
       - name: Downloadable preview
         if: inputs.preview
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: STAR-BOY-preview
           path: preview_cards/
-          retention-days: 2
-
-      - name: Commit history, cards & pending batch
-        if: always() && !inputs.preview && steps.engine.outcome != 'skipped' 
-        run: |
-          git config user.name "StarBoy-Bot"
-          git config user.email "bot@users.noreply.github.com"
-          if [ -d output_cards ]; then git add -A output_cards/; fi
-          git add -f history.json pending_batch.json || true
-          if ! git diff --staged --quiet; then
-            git commit -m "chore: update StarBoy cards & history"
-            git pull --rebase origin "${GITHUB_REF_NAME}"
-            git push
-          fi
-
-      - name: Live Telegram review for 15 minutes
-        if: always() && steps.engine.outputs.review == 'true' && !inputs.preview && !cancelled()
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python telegram_listener.py --seconds 900
+          retention-days: 1
+          if-no-files-found: error

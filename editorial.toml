@@ -1,0 +1,25 @@
+# Times are Asia/Kolkata. Keep GitHub cron aligned when changing slots.
+slots = [7, 13, 17, 19]
+grace_minutes = 105
+regions = ["IN", "IN-TN", "US", "GB"]
+handle = "@starboy.in"
+[feeds]
+SPORTS = ["https://www.indiatoday.in/rss/1206550", "https://www.thehindu.com/sport/cricket/feeder/default.rss", "https://feeds.bbci.co.uk/sport/cricket/rss.xml"]
+TECH_AI = ["https://www.androidauthority.com/feed/", "https://feeds.arstechnica.com/arstechnica/index", "https://www.wired.com/feed/rss"]
+KOLLYWOOD_VIRAL = ["https://www.thehindu.com/entertainment/feeder/default.rss"]
+WORLD = ["https://www.thehindu.com/news/national/feeder/default.rss", "https://www.indiatoday.in/rss/1206578"]
+TAMIL_NADU = ["https://www.thehindu.com/news/national/feeder/default.rss"]
+
+# Curated Tamil search spellings mapped onto the English publisher headline.
+[aliases]
+"மம்மூட்டி" = "Mammootty"
+"துபாய்" = "Dubai"
+"அஜித் குமார்" = "Ajith Kumar"
+"ரஜினிகாந்த்" = "Rajinikanth"
+"சூர்யா" = "Suriya"
+"கமல்ஹாசன்" = "Kamal Haasan"
+"சிவகார்த்திகேயன்" = "Sivakarthikeyan"
+"சென்னை மெட்ரோ" = "Chennai Metro"
+"தோனி" = "Dhoni"
+"தமிழ்நாடு அரசு" = "Tamil Nadu Government"
+"சென்னை சூப்பர் கிங்ஸ்" = "Chennai Super Kings"

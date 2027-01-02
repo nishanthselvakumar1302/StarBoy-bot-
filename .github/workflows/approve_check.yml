@@ -1,51 +1,8 @@
-name: STAR BOY • Telegram review only
-
-on:
-  schedule:
-    - cron: '*/5 * * * *'
-  workflow_dispatch:
-    inputs:
-      live:
-        description: Listen for approvals for 15 minutes
-        type: boolean
-        default: true
-
-permissions:
-  contents: read
-  actions: read
-
-concurrency:
-  group: starboy-approve
-  cancel-in-progress: false
-
+name: STAR BOY • MUSE handoff info
+on: workflow_dispatch
+permissions: {}
 jobs:
-  review:
+  info:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
     steps:
-      - name: Leave polling to the batch job while it is running
-        id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/starboy.yml/runs?status=in_progress" --jq '.total_count')
-          echo "active=$count" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/checkout@v4
-        if: steps.check.outputs.active == '0'
-        with:
-          persist-credentials: false
-          fetch-depth: 40
-      - uses: actions/setup-python@v5
-        if: steps.check.outputs.active == '0'
-        with:
-          python-version: '3.12'
-      - name: Review Telegram taps
-        if: steps.check.outputs.active == '0'
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          LIVE_SECONDS: ${{ inputs.live && '900' || '0' }}
-        run: |
-          python -m pip install requests
-          python telegram_listener.py --seconds "$LIVE_SECONDS"
+      - run: echo "MUSE alone receives callbacks. Tap Approve once and use Arise in MUSE. This workflow does not read or publish cards."

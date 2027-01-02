@@ -1,5 +1,4 @@
-google-genai
-feedparser
-requests
-pillow
-tavily-python
+feedparser==6.0.14
+requests==2.34.2
+Pillow==13.0.0
+tavily-python==0.8.5
