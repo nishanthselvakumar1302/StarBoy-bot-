@@ -53,7 +53,7 @@ MAX_PER_PUBLISHER = 3
 DRY_RUN = os.getenv('STARBOY_DRY_RUN', '').lower() in ('1','true','yes')
 USE_SOURCE_IMAGES = os.getenv('STARBOY_USE_SOURCE_IMAGES', '1').lower() not in ('0','false','no')
 TRENDS_RSS_URL = os.getenv('STARBOY_TRENDS_RSS', 'https://trends.google.com/trending/rss?geo=IN')
-INSTAGRAM_HANDLE = '@__.star._.boy.____'
+INSTAGRAM_HANDLE = '@starboy.in'
 try:
     TAVILY_JOBS_PER_RUN = max(0, min(5, int(os.getenv('STARBOY_TAVILY_JOBS_PER_RUN', '1'))))
 except ValueError:
