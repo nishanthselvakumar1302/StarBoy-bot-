@@ -171,14 +171,7 @@ def configured():
 
 
 if __name__=="__main__":
-    parser=argparse.ArgumentParser()
-    parser.add_argument("--seconds",type=int,default=0)
-    args=parser.parse_args()
-    listener=configured()
-    if args.seconds>0:
-        listener.listen(args.seconds)
-    else:
-        # Backstop between live reviews. Confirm consumed updates on the next call.
-        for _ in range(5):
-            if not listener.poll(0):
-                break
+    # Disabled: polling getUpdates here consumes Approve/Reject callback
+    # updates before Kurama (Muse) can read them. Kurama polls instead
+    # when the user says "Arise". Do not re-enable listening here.
+    print("Telegram listener disabled: Approve taps are left for Kurama.")
