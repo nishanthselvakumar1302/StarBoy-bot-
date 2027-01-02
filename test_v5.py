@@ -100,6 +100,52 @@ class Schedule(TestCase):
             self.assertEqual(data["slot_started"], "one")
             self.assertEqual(data["urls"], [a["url"]])
 
+    def test_uncertain_upload_advances(self):
+        with TemporaryDirectory() as d:
+            file = Path(d) / "history.json"
+            a, b = (
+                story("India win new hockey championship", 1),
+                story("Gukesh announces international chess tournament", 2),
+            )
+            for item in [a, b]:
+                item.update(category="SPORTS", priority=True)
+                sb.editorial_score(item)
+                sb.audience_score(item)
+
+            def photo(item):
+                return sb.Image.new("RGB", (620, 400)), item["url"], item["url"], 1 if item is a else 78231
+
+            def send(index, draft):
+                if index == 1:
+                    draft["delivery_uncertain"] = True
+                    return False
+                return True
+
+            with (
+                patch.dict(os.environ, STARBOY_ENGINE="SPORTS", STARBOY_SLOT="one"),
+                patch.multiple(
+                    sb,
+                    TELEGRAM_CHAT_ID="test",
+                    TELEGRAM_BOT_TOKEN="test",
+                    DRY_RUN=False,
+                    OUTPUT_DIR=d,
+                    HISTORY_FILE=str(file),
+                    PENDING_FILE=str(Path(d) / "pending"),
+                ),
+                patch.object(sb, "independent_queues", return_value={sb.sports: [a, b]}),
+                patch.object(sb, "photo_for_story", side_effect=photo),
+                patch.object(sb, "send_status"),
+                patch.object(sb, "discover_groq_models", return_value=[]),
+                patch.object(sb.time, "sleep"),
+                patch.object(sb, "send_telegram_card", side_effect=send),
+            ):
+                cards = sb.main()
+            data = json.loads(file.read_text())
+            self.assertEqual(data["slot_started"], "one")
+            self.assertEqual(data["urls"], [b["url"]])
+            self.assertEqual([x["index"] for x in cards], [2])
+            self.assertIn(sb.canonical_url(a["url"]), data["uncertain_urls"])
+
 
 class Reporting(TestCase):
     def test_topic_errors(self):

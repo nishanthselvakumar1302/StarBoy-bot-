@@ -45,9 +45,10 @@ TELEGRAM_CHAT_ID = str(os.getenv("TELEGRAM_CHAT_ID", "")).strip()
 GITHUB_REPOSITORY = os.getenv("GITHUB_REPOSITORY", "nishanthselvakumar1302/starboy-bot-").strip()
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main").strip()
 
-OUTPUT_DIR = "output_cards"
+_PRIVATE_RUN = os.getenv("STARBOY_PRIVATE_DIR", "")
+OUTPUT_DIR = os.path.join(_PRIVATE_RUN, "output_cards")
 HISTORY_FILE = "history.json"
-PENDING_FILE = "pending_batch.json"
+PENDING_FILE = os.path.join(_PRIVATE_RUN, "pending_batch.json")
 GITHUB_RAW_BASE = f"https://raw.githubusercontent.com/{GITHUB_REPOSITORY}/{GITHUB_BRANCH}/{OUTPUT_DIR}"
 
 ENGINES = (cinema, local, sports, tech, world)
@@ -2963,9 +2964,11 @@ def send_telegram_card(index: int, draft: dict[str, Any]) -> bool:
         except requests.ConnectTimeout:
             time.sleep(2**attempt)
         except Exception as exc:
-            # A read timeout can mean Telegram already received the photo.
+            # Never resend an ambiguous upload. Move on to a different story.
+            if isinstance(exc, (requests.ConnectionError, requests.ReadTimeout)):
+                draft["delivery_uncertain"] = True
             print(
-                f"::error::Uncertain Telegram delivery ({type(exc).__name__}). Check chat before retrying."
+                f"::warning::Uncertain Telegram delivery ({type(exc).__name__}). Check chat before retrying."
             )
             return False
     return False
@@ -3349,6 +3352,12 @@ def main():
         "titles": seen_titles,
         "films": recent_films,
     }
+    history_data["uncertain_urls"] = {
+        u: t
+        for u, t in history_data.get("uncertain_urls", {}).items()
+        if is_within_max_age(parse_timestamp_utc(t), 48)
+    }
+    history["seen"].update(history_data["uncertain_urls"])
     selected = os.getenv("STARBOY_ENGINE", "all") or "all"
     engines = [e for e in ENGINES if selected in ("all", e.key)]
     if not engines and selected != "MORNING":
@@ -3359,6 +3368,10 @@ def main():
     batch_records = []
     used_final_titles = []
     used_story_titles = []
+    uncertain = []
+    consecutive_errors = 0
+    offset = int(os.getenv("STARBOY_RECOVERY_OFFSET", "0")) if not DRY_RUN else 0
+    attempted = set(json.loads(os.getenv("STARBOY_RECOVERY_KEYS", "[]"))) if offset else set()
     image_history = history_data.get("photo_hashes", [])
     used_photos = [
         int(x, 16) for x in image_history if isinstance(x, str) and re.fullmatch("[0-9a-f]{1,16}", x)
@@ -3414,12 +3427,15 @@ def main():
     for engine, pool in queues.items():
         if failed:
             break
-        limit = len(batch_records) + engine.limit
+        limit = len(batch_records) + engine.limit - (offset if engine is cinema else 0)
         try:
             for item, photo_data in photo_queue(pool):
                 if item.get("breakout") and used_breakout:
                     continue
                 desk = item["category"]
+                if f"{section(item)}:{item['editorial_score']:g}" in attempted:
+                    history_data["uncertain_urls"][canonical_url(item["url"])] = now.isoformat()
+                    continue
                 event = tech.event(item["title"]) if engine is tech else None
                 if event and event in covered:
                     stats["same tech event"] += 1
@@ -3488,7 +3504,7 @@ def main():
                     continue
                 if is_similar_title(headline, used_final_titles):
                     continue
-                idx = len(batch_records) + 1
+                idx = len(batch_records) + len(uncertain) + offset + 1
                 style = section(item)
                 accent = highlight_span(headline, style, item, editorial.get("highlight", ""))
                 img_path = render_news_card(stamp, idx, headline, img, style, accent)
@@ -3539,6 +3555,26 @@ def main():
                 print(
                     f"{'PREVIEW' if DRY_RUN else '✅' if sent else '⚠️'} #{idx} [{desk}] score={item['editorial_score']} {headline if DRY_RUN else style}"
                 )
+                if not sent and draft.get("delivery_uncertain"):
+                    uncertain.append(idx)
+                    consecutive_errors += 1
+                    stats["Telegram outcome unknown"] += 1
+                    used_story_titles.append(item["title"])
+                    used_photos.append(signature)
+                    if event:
+                        covered.add(event)
+                    if item.get("breakout"):
+                        used_breakout = True
+                    # Suppress this source until stale without marking it as delivered.
+                    history_data.setdefault("uncertain_urls", {})[canonical_url(item["url"])] = (
+                        now.isoformat()
+                    )
+                    if os.getenv("STARBOY_SLOT"):
+                        history_data["slot_started"] = os.environ["STARBOY_SLOT"]
+                    save_json(HISTORY_FILE, history_data)
+                    if consecutive_errors < 3:
+                        time.sleep(2**consecutive_errors)
+                        continue
                 if not sent:
                     failed = True
                     if os.getenv("STARBOY_SLOT"):
@@ -3546,6 +3582,7 @@ def main():
                         save_json(HISTORY_FILE, history_data)
                     Path(img_path).unlink(missing_ok=True)
                     break
+                consecutive_errors = 0
                 batch_records.append(draft)
                 used_final_titles.append(headline)
                 used_story_titles.append(item["title"])
@@ -3574,6 +3611,8 @@ def main():
 
     news = [d for d in batch_records if d["engine"] != "MORNING"]
     message = recap(news, engines) if news else ""
+    if message and uncertain:
+        message += "\nCheck Telegram for unconfirmed uploads " + ", ".join(f"#{n}" for n in uncertain)
     if message and stats:
         reasons = Counter()
         for reason, value in stats.items():
@@ -3638,7 +3677,7 @@ def main():
             history_data["empty_notice"] = os.environ["STARBOY_SLOT"]
             save_json(HISTORY_FILE, history_data)
         send_status("STAR BOY | No new eligible cards. Check the engine counts in Actions.")
-    if failed:
+    if failed or (uncertain and not news):
         raise SystemExit("Telegram delivery failed. Only accepted drafts saved.")
     if engines and not news and os.getenv("GITHUB_EVENT_NAME") == "schedule":
         raise SystemExit("No news delivered. Slot remains open for recovery.")
