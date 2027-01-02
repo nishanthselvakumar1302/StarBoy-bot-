@@ -103,3 +103,28 @@ class ReviewTests(unittest.TestCase):
         self.bot.callback(q)
         self.lookup.assert_not_called()
         self.assertEqual(self.post.call_count,2)
+
+
+class CardEmphasisTests(unittest.TestCase):
+    def test_title_and_trend(self):
+        import starboy_engine as sb
+        for title, expected in [
+            ("'JAI BHIM' DUO SURIYA AND TJ GNANAVEL'S NEXT GETS AN INTERESTING TITLE","JAI BHIM"),
+            ("‘JAI BHIM’ DUO RETURNS WITH A NEW FILM","JAI BHIM"),
+            ("“JAI BHIM” TRAILER RELEASED","JAI BHIM"),
+            ("JAI BHIM DUO REUNITES","JAI BHIM"),
+            ("'KAITHI 2' GETS A RELEASE DATE","KAITHI 2")]:
+            span=sb.highlight_span(title,"TAMIL CINEMA",{}, "BHIM")
+            self.assertEqual(title[slice(*span)],expected)
+        item={"title":"Chennai Super Kings announce new IPL squad"}
+        sb.apply_trend_signals([item],[{"trend_title":"Chennai Super Kings"}])
+        text=item["title"].upper()
+        self.assertEqual(text[slice(*sb.highlight_span(text,"SPORTS",item))],"CHENNAI SUPER KINGS")
+
+    def test_wrapped_phrase(self):
+        import starboy_engine as sb
+        draw=Mock()
+        draw.textlength.return_value=1
+        sb.draw_headline(draw,["'JAI","BHIM' DUO"],sb.load_font(54,True),0,0,60,"TAMIL CINEMA")
+        self.assertEqual([c.args[1] for c in draw.text.call_args_list
+                          if c.kwargs["fill"]==sb.PALETTE["TAMIL CINEMA"]],["JAI","BHIM"])

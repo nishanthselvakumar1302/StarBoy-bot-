@@ -593,6 +593,7 @@ def story_cluster(items):
         # Retain evidence collected on an earlier pass.
         best=max(group,key=lambda i:(get_domain(i.get("url",""))!="news.google.com",bool(i.get("published_dt")),len(i.get("body","")),i.get("published_dt") or datetime.min.replace(tzinfo=timezone.utc),i["url"]))
         out=dict(best)
+        out["highlight_topics"] = sorted({t for x in group for t in x.get("highlight_topics",[])})
         if any(x.get("cinema_kind")=="buzz" for x in group) and best.get("cinema_kind")!="denial":
             out["cinema_kind"]="buzz"
         refs={}
@@ -967,8 +968,10 @@ def collect_trends_candidates():
     return collected
 
 def apply_trend_signals(items,trend_items):
+    labels = {x["trend_title"].strip() for x in trend_items if x.get("trend_title")}
     topics=[(title_tokens(x.get("trend_title","")),x.get("trend_volume","")) for x in trend_items]
     for it in items:
+        it["highlight_topics"] = sorted(t for t in labels if t and matches(it["title"],(t,)))
         words=title_tokens(it.get("title",""))
         for terms,volume in topics:
             if len(terms)>=2 and len(terms&words)>=2 and len(terms&words)/len(terms)>=0.75:
@@ -1069,7 +1072,8 @@ Headline: 5–12 plain English words, max 76 characters. Lead with the film, pla
 Summary: 1–2 short original sentences, 200 chars max. Caption: 1–3 short lines, <=350 chars, natural English or light Tanglish, one distinct audience hook; no stock 'what's your take' filler, no unsupported claims, attribution where appropriate. Hashtags: 3–5 relevant ones.
 Angle: one short explanation of why the audience cares. Format: NEWS_CARD only.
 Do not mark anything verified merely from search snippets, article headlines, search popularity, or multiple possibly syndicated sources. Human verification is required before publication.
-Return JSON keys skip(boolean), headline, summary, caption, hashtags, angle, format. If inadequate evidence, skip=true. No extra text."""
+For highlight, copy the complete subject (film title, person, team, product or place) exactly from your headline, 1–5 words. Prefer the trending topic. Never select a fragment of a name. Put film titles in quotation marks.
+Return JSON keys skip(boolean), headline, highlight, summary, caption, hashtags, angle, format. If inadequate evidence, skip=true. No extra text."""
     for model_id in models[:2]:
         try:
             resp=requests.post("https://api.groq.com/openai/v1/chat/completions",
@@ -1106,7 +1110,7 @@ Return JSON keys skip(boolean), headline, summary, caption, hashtags, angle, for
             if "#StarBoyNews" not in hashtags: hashtags+=" #StarBoyNews"
             tag=CATEGORY_TAGS.get(desk,("NEWS","BUZZ"))[0]
             return {"category":desk,"verification_status":"REVIEW_REQUIRED","tag":tag,
-                    "headline":headline,"summary":summary,"caption":caption,
+                    "headline":headline,"highlight":parsed.get("highlight",""),"summary":summary,"caption":caption,
                     "hashtags":hashtags[:180],"angle":angle,"format_hint":fmt}
         except Exception as exc:
             print(f"Groq {model_id}: {type(exc).__name__}")
@@ -1308,12 +1312,63 @@ CINEMA_WORDS = ("first look", "release date", "in talks", "ott release", "box of
                 "ott", "release", "glimpse", "cast")
 
 
-def highlight_span(text, style):
+QUOTED_NAME = re.compile(r"""(?<!\w)['‘"“](\w[^\n]{0,62}?)['’"”](?!\w)""")
+FILM_STYLES = {"TAMIL CINEMA","TRENDING FILM","FIRST LOOK","OTT WATCH","BUZZ","BOX OFFICE","ANNOUNCEMENT"}
+
+
+def subject_span(text, style, item=None, suggestion=""):
+    """Find complete subjects already present in the headline. Never add words."""
+    item = item or {}
+    def find(phrase):
+        if not isinstance(phrase,str):
+            return None
+        phrase = phrase.strip(" ‘’'“”\".,!?")
+        if not phrase or len(phrase.split())>7 or len(phrase)>64:
+            return None
+        m = re.search(r"(?<!\w)"+re.escape(phrase)+r"(?!\w)",text,re.I)
+        return m.span() if m else None
+
+    def titles(line):
+        for m in QUOTED_NAME.finditer(line):
+            name = m[1].strip()
+            if len(name.split())<=7 and name.casefold() not in STOP_WORDS:
+                yield name
+
+    quotes = list(titles(text))
+    if style in FILM_STYLES:
+        for name in quotes:
+            if find(name):
+                return find(name)
+    # A partial match in the ranking stage is insufficient for a visual highlight.
+    topics = [item.get("trend_title",""), (item.get("breakout") or {}).get("film",""),
+              *item.get("highlight_topics",[])]
+    for topic in sorted(filter(None,topics),key=len,reverse=True):
+        if topic.casefold() not in STOP_WORDS and find(topic):
+            return find(topic)
+    if style in FILM_STYLES:
+        for name in titles(item.get("title","")):
+            if find(name):
+                return find(name)
+        # Unquoted leading film names before a specific cinema event.
+        m = re.match(r"^([\w&.\-]+(?: [\w&.\-]+){0,4}?) (?:DUO|TRAILER|TEASER|FIRST LOOK|OTT RELEASE|RELEASE DATE|BOX OFFICE)\b",text,re.I)
+        if m and not matches(m[1],("new","latest","watch","film","movie","the","official","for","gets","releases","unveils","drops","launches","its")):
+            return m.span(1)
+    if isinstance(suggestion,str) and len(suggestion.split())<=5 and suggestion.casefold() not in STOP_WORDS:
+        return find(suggestion)
+    return None
+
+
+def highlight_span(text, style, item=None, suggestion=""):
     if style == "MORNING":
         return None
+    subject = subject_span(text,style,item,suggestion)
+    if subject and style not in ("BOX OFFICE","PUBLIC ALERT"):
+        return subject
     amount = AMOUNT.search(text)
     if amount:
         return amount.span()
+    if subject and style!="PUBLIC ALERT":
+        return subject
     if style in ("PUBLIC ALERT","TAMIL NADU","CHENNAI","SPORTS","TECH & AI","WORLD NEWS"):
         terms = next(words for category,words in HIGHLIGHTS if style in category)
     else:
@@ -1332,9 +1387,9 @@ def highlight_span(text, style):
     return (word or tokens[0]).span() if tokens else None
 
 
-def draw_headline(draw, lines, font, left, first, step, style):
+def draw_headline(draw, lines, font, left, first, step, style, highlight=None):
     # Use the full line for kerning. Paint only intersecting spans, even across wraps.
-    span = highlight_span(" ".join(lines), style)
+    span = highlight if highlight is not None else highlight_span(" ".join(lines), style)
     accent = "#FFCB62" if style=="ANNOUNCEMENT" else PALETTE[style]
     cursor = 0
     for n,line in enumerate(lines):
@@ -1348,7 +1403,7 @@ def draw_headline(draw, lines, font, left, first, step, style):
         cursor += len(line)+1
 
 
-def render_news_card(run_stamp,index,headline,verified_img,style="TAMIL CINEMA"):
+def render_news_card(run_stamp,index,headline,verified_img,style="TAMIL CINEMA",highlight=None):
     folder="preview_cards" if DRY_RUN else OUTPUT_DIR
     os.makedirs(folder, exist_ok=True)
     overlay=Image.new("RGBA",(1080,1080),(0,0,0,0))
@@ -1370,7 +1425,7 @@ def render_news_card(run_stamp,index,headline,verified_img,style="TAMIL CINEMA")
     draw.text((left+92,badge_y),label,anchor="lm",font=label_font,fill=colour)
     rule=left+114+round(draw.textlength(label,font=label_font))
     draw.line((rule,badge_y,rule+82,badge_y),fill=colour,width=3)
-    draw_headline(draw,lines,font,left,first,step,style)
+    draw_headline(draw,lines,font,left,first,step,style,highlight)
 
     final_img = Image.alpha_composite(base, overlay).convert("RGB")
     filename = f"starboy_{run_stamp}_card_{index}.jpg"
@@ -1882,7 +1937,8 @@ def main():
                 if is_similar_title(headline,used_final_titles):continue
                 idx=len(batch_records)+1
                 style=section(item)
-                img_path=render_news_card(stamp,idx,headline,img,style)
+                accent = highlight_span(headline,style,item,editorial.get("highlight",""))
+                img_path=render_news_card(stamp,idx,headline,img,style,accent)
                 if not img_path:
                     stats["headline does not fit"]+=1
                     continue
@@ -1902,7 +1958,6 @@ def main():
                     "image_path":img_path,"image_url":f"{GITHUB_RAW_BASE}/{os.path.basename(img_path)}",
                     "status":"PENDING","created_at":datetime.now(timezone.utc).isoformat()
                 }
-                accent = highlight_span(headline,style)
                 if accent:
                     draft["highlight"]=headline[slice(*accent)]
                 if desk=="KOLLYWOOD_VIRAL":
